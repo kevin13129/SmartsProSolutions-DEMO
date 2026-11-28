@@ -1,5 +1,7 @@
 # Security foundation — 2026-10-19
 
+> **Historical record:** This document captures the 2026-10-19 static-site baseline before the serverless `/api/*` intake endpoints and progressive-enhanced booking modal were introduced. For today's implemented backend controls (`connect-src 'self'`, server-side pricing, email/calendar dispatch, signed tokens), start with **[SECURITY-HANDOFF.md](SECURITY-HANDOFF.md)** and **[LAUNCH.md](../LAUNCH.md)**. The hosting, account, and incident-response checklists below remain applicable.
+
 ## Scope and current status
 
 Reviewed the repository's HTML, JavaScript, CSS, tracked files, and local Vercel

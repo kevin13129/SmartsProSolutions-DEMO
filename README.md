@@ -1,91 +1,76 @@
 # Smarts Pro Solutions
 
-Static website and interactive cleaning-price estimator for Shreveport, Bossier
-City, and Northwest Louisiana. Built with HTML, CSS and vanilla JavaScript.
+Website, interactive cleaning estimate calculator, and automated walkthrough/appointment request system for **Smarts Pro Solutions**, serving Shreveport, Bossier City, and Northwest Louisiana (founded 2012). Built with static HTML, CSS, vanilla JavaScript, and Node 24 Vercel serverless API routes—with zero npm dependencies.
 
-**Developers and coding agents: start with the [security handoff](docs/SECURITY-HANDOFF.md)**
-for current implementation status, verification results, file locations and next
-steps. Repository instructions are in [AGENTS.md](AGENTS.md).
+## Quick links (single source of truth)
 
-The calculator supports room counts, square footage, service types, recurring
-frequency and add-ons. Estimates can be reviewed, printed and copied. Prices and
-availability require confirmation by the business.
+| Document | When to read it |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | Repository rules and security boundaries for AI tools and developers |
+| [DESIGN.md](DESIGN.md) | Audience, brand colors, self-hosted fonts, imagery, and desktop/mobile layout |
+| [LAUNCH.md](LAUNCH.md) | Pre-handoff and post-deployment verification checklist |
+| [docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md) | Current security controls, email/calendar webhook setup, and verification record |
+| [docs/SECURITY-BASELINE.md](docs/SECURITY-BASELINE.md) | Dated 2026-10-19 security foundation record and hosting/account checklist |
+| [docs/SECURITY-ROADMAP.md](docs/SECURITY-ROADMAP.md) | Requirements for intake (implemented) and future database, staff auth, and online payments (not built) |
+| [SECURITY.md](SECURITY.md) | Private vulnerability reporting policy |
 
-## Current security status
+## How customer flows work today
 
-**Online customer intake and payments are not enabled.** The former demo forms,
-local lead database, unauthenticated lead viewer, CSV export and simulated success
-messages have been removed. Customers can call the business to book. No contact
-details, address, access instructions or card details are collected by this
-preview. Old demo records are removed from the same browser/origin on page load.
+No online payments are collected anywhere on the site (`onlinePaymentsEnabled: false`). A **50% deposit is required in person** at service.
 
-The site uses local assets, strict browser security policies and an explicit
-public-file build. These source changes must be deployed and the host verified
-before they protect an existing live site. See:
+1. **Residential, Move-In / Move-Out, and Airbnb / STR customers (5-step flow):**
+   - Complete Step 1 (Service Type), Step 2 (Property Size & Clean Tier), Step 3 (4-question Home Info, including flat `+$35` pet detailing), Step 4 (Weekly-anchor flat-rate frequency), and Step 5 (8 `"Starting from"` add-ons, optional stackable Priority Focus Levels 1–6, and free-text notes).
+   - Open **Review Estimate & Pick a Time**, choose a Mon–Fri day (vertical scroll-snap wheel) and arrival window (`8:00–11:00`, `11:00–2:00`, `2:00–4:30`), enter First Name, Last Name, Phone, and Email, and submit to `POST /api/estimate-request`.
+2. **Commercial & Offices customers (2-step walkthrough flow):**
+   - Select **Commercial & Offices**, choose a preferred cleaning cadence (including Commercial-only **Overnight** Mon–Fri nights) with no dollar price tags, and open **Review Walkthrough & Pick a Time**.
+   - Pricing displays **`Custom Quote at Walkthrough`** across the calculator, modal, emails, and `.ics` invites so the owner settles pricing on-site. Commercial Overnight books a tentative night window (`6–10 PM`, `9 PM–1 AM`, or `11 PM–3 AM`) and instructs the customer to call `(318) 564-4360` for keys, alarms, and scope.
+3. **What happens on submit (success vs. failure):**
+   - **Browser → `/api/estimate-request` → `server/intake-service.mjs`:** Client strips browser totals; server validates all fields, recalculates authoritative pricing, checks live availability (`GET /api/calendar-availability`), enforces honeypot + rate limits + idempotency, and dispatches owner + customer emails and calendar sync via `EMAIL_WEBHOOK_URL` (Google Apps Script) or `RESEND_API_KEY` (Resend).
+   - **On success:** Customer sees a confirmed receipt with Reference ID (`SPS-...`), downloadable `.ics` calendar file, and an HMAC-signed `updateToken` allowing online upgrade/add-only edits until 24 hours before the appointment (date/time and identity stay locked).
+   - **On failure (fail-closed):** If no email provider is configured (`503`) or automated delivery/customer confirmation fails (`502`), the modal never fakes confirmation—it shows an `ACTION REQUIRED` notice, a Retry button, a scrubbed `mailto:` link (never containing owner-only Finish-Early links), and an `.ics` download.
+   - **Without JavaScript:** Static HTML contains zero `<form>`, `<textarea>`, `email`, or `tel` inputs (`form-action 'none'`); visitors see clear phone/email contact details to book by calling `(318) 564-4360`.
 
-- [Security baseline, findings, tests and hosting checklist](docs/SECURITY-BASELINE.md)
-- [Roadmap for customer data, staff access and payments](docs/SECURITY-ROADMAP.md)
-- [Security reporting policy](SECURITY.md)
+## Current status at a glance
 
-## Local development
+- **Code present & locally tested:** Static site, calculator, Commercial walkthrough flow, `/api/calendar-availability`, `/api/estimate-request`, `/api/finish-early`, strict CSP, and manifest-only `dist/` build (verified locally with synthetic data via `npm run build` and `npm run test:browser`).
+- **Externally verified (reported by owner):** Live Vercel deployment, automated Gmail delivery, and Google Calendar sync were previously verified outside this workspace. Automated post-deploy verification (`npm run security:verify`) against the latest local revisions has not yet been re-run here — see [LAUNCH.md](LAUNCH.md).
+- **Not built:** Database persistence, staff login/admin portal, and online payment processing (see [docs/SECURITY-ROADMAP.md](docs/SECURITY-ROADMAP.md) Sections 2–3).
 
-Install Node.js 24. There are no npm dependencies.
+## Local development & checks
+
+Install Node.js 24 (zero external npm packages required).
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
-npm run dev
+npm run dev            # Runs tests, builds dist/, and starts local preview on http://127.0.0.1:3000
+npm run build          # Runs tests/security.test.mjs and builds manifest-only dist/
+npm run test:browser   # Headless Chrome/Chromium/Edge checks (optional CHROME_PATH=...)
+npm run preview        # Serves existing dist/ + local /api/* routes with security headers
 ```
 
-Open `http://127.0.0.1:3000`. This builds the site and serves only approved public
-files with local security headers. After changing source files, rebuild and
-refresh. Do not use a generic server to publish the repository root.
-
-```sh
-npm run build          # Security regression tests and public dist/ output
-npm run test:browser   # Installed Chrome/Chromium/Edge; optional CHROME_PATH
-npm run preview        # Serve the existing dist/ build locally
-```
-
-Browser checks save screenshots in ignored `.security-preview/`. They use
-synthetic data and a separate headless browser profile. The GitHub Actions
-workflow runs these checks on pushes, pull requests and a weekly schedule after
-the workflow is pushed. Configure required branch checks in GitHub separately.
-
-## Deployment
-
-The repository is locally linked to a Vercel project. `vercel.json` defines the
-build, `dist` output directory and HTTP security headers. Review any dashboard
-overrides before deploying. `netlify.toml` and generated `dist/_headers` provide
-an alternative Netlify setup. No deployment is performed by the local build.
-
-Only files listed in `security/public-files.json` are copied into `dist`. Add new
-public files intentionally and review them for secrets and personal data. Docs,
-tests, local settings and environment files are not part of the public site.
-
-After deployment, check the final canonical origin:
+After deploying to the canonical HTTPS host, run:
 
 ```sh
 npm run security:verify -- https://YOUR-DEPLOYED-HOST
 ```
 
-Complete the hosting/account checklist before treating the site as production
-ready. Do not re-enable customer collection with a frontend configuration switch;
-implement the corresponding server protections in the security roadmap first.
+## Deployment & public build boundary
 
-## Files
+- **Vercel (`vercel.json`):** Builds with `npm run build`, publishes `dist/` for static files, serves `api/*.mjs` serverless functions, and owns the canonical HTTP security headers. Required server env vars are listed in `.env.example` (never commit real values).
+- **Manifest allowlist (`security/public-files.json`):** `scripts/build.mjs` copies only approved public files into `dist/` and generates `dist/_headers`. Docs, tests, `server/`, `api/`, and `.env` files are never copied into `dist/`.
+- **Note on `netlify.toml`:** `netlify.toml` publishes static `dist/` only and does **not** run the Vercel `api/*.mjs` serverless endpoints without separate Netlify Functions adapters.
+
+## Key files
 
 | Path | Purpose |
 | --- | --- |
-| `index.html` | Public page, calculator, contact options and estimate recap |
-| `assets/js/calculator.js` | Display-only pricing and bounded property controls |
-| `assets/js/api.js` | Legacy storage cleanup and explicit unavailable-intake response |
-| `assets/js/booking-modal.js` | Estimate recap and keyboard interaction |
-| `assets/js/main.js` | Navigation and service filtering |
-| `assets/css/` | External styles and local font definitions |
-| `assets/fonts/` | Licensed Latin fonts, licenses and recorded source hashes |
-| `scripts/` | Allowlisted build, local preview, browser and deployment checks |
-| `tests/security.test.mjs` | Automated security regression checks |
-| `docs/` | Security status, operations and future implementation requirements |
-
-Fonts retain their SIL Open Font License notices. Provenance is recorded in
-`assets/fonts/provenance.json`; builds do not download external assets.
+| `index.html`, `404.html` | Public landing page, calculator wizard, modal shell, legal/privacy drawer, and 404 page |
+| `assets/js/calculator.js` | Display-only pricing calculator, 5-step residential & 2-step commercial flows |
+| `assets/js/booking-modal.js` | Progressive-enhanced calendar wheel, contact validation, confirmation, and edit UI |
+| `assets/js/api.js` | Same-origin `/api/*` client bridge and legacy `localStorage` cleanup |
+| `assets/js/finish-early.js` | Two-step confirmation script for `/api/finish-early` |
+| `assets/js/main.js` | Navigation drawer, hero slideshow, service tabs, and checklist interactions |
+| `assets/css/`, `assets/fonts/`, `assets/images/` | External stylesheets, self-hosted Latin `.woff2` fonts (OFL licenses + hashes), and images |
+| `api/*.mjs`, `server/intake-service.mjs` | Serverless intake, authoritative pricing, calendar sync, email dispatch, and signed tokens |
+| `security/public-files.json`, `vercel.json` | Explicit public publish allowlist and canonical HTTP security header policy |
+| `scripts/`, `tests/security.test.mjs` | Build, local preview, headless browser verification, deploy probe, and security tests |

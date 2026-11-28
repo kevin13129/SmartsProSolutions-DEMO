@@ -1,5 +1,7 @@
 # Security requirements for the next features
 
+> **Current status note:** Section 1 (online estimate/walkthrough intake API, server-side price recalculation, calendar availability, email + `.ics` dispatch, and signed tokens) has since been implemented in code—see **[SECURITY-HANDOFF.md](SECURITY-HANDOFF.md)** for current details and verification status. Sections 2 (database & staff/customer accounts) and 3 (online payment collection) remain **unbuilt**; keep these requirements intact before introducing those capabilities.
+
 These are implementation and release requirements, not features that currently
 exist. Keep online collection unavailable until its server-side safeguards,
 storage, delivery and operational checks work. Choose the business providers and

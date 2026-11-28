@@ -1,7 +1,9 @@
 # Security policy
 
-This project is currently a static estimate preview. It does not accept online
-bookings, store customer records, authenticate staff, or process payments.
+This project combines a static frontend with same-origin Vercel serverless APIs
+for estimate/walkthrough requests, calendar availability, and signed owner
+slot-release links. It does **not** use a database, authenticate staff/users, or
+process online payments.
 
 Report a suspected vulnerability privately using this repository's **Security →
 Report a vulnerability** feature if the owner has enabled it. Otherwise contact

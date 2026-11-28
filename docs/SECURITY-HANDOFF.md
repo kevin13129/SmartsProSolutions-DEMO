@@ -53,7 +53,8 @@ those documents authoritative rather than duplicating their full requirements.
 ## Verification record
 
 - Locally verified (`2026-11-26`) via `node --check assets/js/*.js server/*.mjs`, `npm run build` (`13/13` unit/integration tests + `26` approved public files built in `dist/`), and `CHROME_PATH=/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell npm run test:browser` (`4/4` Chrome CDP checks passed: calculator with Extra Living Room / 8 Starting From add-ons / Service Details / 50% in-person deposit / removed customer hours, two-column Review Estimate modal with vertical scroll-snap date wheel / live green contact checkmarks / mobile collapsible summary / sticky bottom bar, Commercial `Custom Quote at Walkthrough` & Overnight schedule preference without dollar prices, desktop + mobile screenshots with zero horizontal overflow, local fonts, CSP attack probes, JS-disabled check, and `/api/finish-early` strict CSP check).
-- Pending live verification on `https://www.smartsprosolutions.com`: deploy updated code to Vercel and confirm Google Apps Script deployment (`2026-11-v5`) is active on the owner's Google account.
+- Documentation aligned (`2026-11-28`): Updated `AGENTS.md`, `README.md`, `SECURITY.md`, added root `DESIGN.md` and `LAUNCH.md`, and added top handoff pointers to historical `docs/SECURITY-BASELINE.md` and `docs/SECURITY-ROADMAP.md` (all kept outside `security/public-files.json` / `dist/`).
+- Live verification status: The owner reported that live Vercel hosting, automated email delivery, and Google Calendar sync were verified externally on an earlier deployment. Re-running `npm run security:verify -- https://www.smartsprosolutions.com` and confirming Google Apps Script (`2026-11-v5`) + latest Commercial walkthrough changes on the live domain remains **unverified** from this workspace (see `LAUNCH.md`).
 
 ## Configuring automated email & bidirectional Google Calendar in Vercel
 
