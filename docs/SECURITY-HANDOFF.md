@@ -1,6 +1,6 @@
 # Security handoff: read this first
 
-Last updated: **2026-11-26**. This is the quick entry point for future models and
+Last updated: **2026-12-01**. This is the quick entry point for future models and
 developers. Detailed controls live in the linked baseline and roadmap; keep
 those documents authoritative rather than duplicating their full requirements.
 
@@ -24,7 +24,7 @@ those documents authoritative rather than duplicating their full requirements.
   - **In-Place Google Calendar Updates + Recurring Appointments + Customer Confirmation Emails**:
     - Selecting `weekly`, `biweekly`, or `monthly` creates a recurring Google Calendar series (`FREQ=WEEKLY`, `FREQ=WEEKLY;INTERVAL=2`, `FREQ=MONTHLY` in `.ics` `RRULE` and Apps Script `createEventSeries`) and projects recurring holds across the 2-month booking window. (`overnight` is single tentative, non-recurring.)
     - Confirmed bookings dispatch **two** separate emails: an owner notification email to `smartsprosolutions@gmail.com` (with Finish-Early control) and a separate customer confirmation email (`customerEmail`, with zero owner-only Finish-Early links).
-    - Editing a booking via `updateToken` passes `previousReferenceCode`, `previousDate`, and `previousFrequency` so Apps Script (`2026-11-v5`) updates existing Google Calendar events and `CalendarEventSeries` **in place** (`setTitle()` / `setDescription()`) whenever frequency is unchanged—eliminating async delete-then-recreate disappearance on repeated Weekly/Bi-Weekly/Monthly edits—and deletes extras + sleeps + post-verifies creation only when frequency actually changes.
+    - Editing a booking via `updateToken` passes `previousReferenceCode`, `previousDate`, and `previousFrequency` so Apps Script (`2026-11-v6`) searches the target date window first (avoiding slow 430-day recurring-series scans), updates existing Google Calendar events and `CalendarEventSeries` **in place** (`setTitle()` / `setDescription()`) before removing duplicates whenever frequency and time are unchanged, uses **create-before-delete** if replacement is ever needed so an existing calendar event can never vanish, omits `.ics` from the owner email (since Apps Script syncs the owner's calendar directly, eliminating Gmail's `"Unable to load event"` card), and wraps calendar sync in an isolated `try/catch` so a calendar quirk after both emails already sent never triggers a false `"Email dispatch did not finish"` warning. `.ics` files use `METHOD:PUBLISH` (no conflicting `METHOD:REQUEST` self-invites).
   - **Same Reference ID, Locked Time Blocks, Anti-Abuse Upgrade Floor & 24-Hour Cutoff (`updateToken`)**:
     - Confirmed bookings receive an HMAC-signed `updateToken` (`kind: 'update'`) keeping the **exact same `referenceCode`** (`SPS-...`) across every edit and locking the customer's reserved appointment date and time block (`400 APPOINTMENT_TIME_LOCKED` on client and server; customers call `(318) 564-4360` to reschedule a day/time).
     - **Upgrade & Add Only Floor (`400 DOWNGRADE_NOT_PERMITTED`)**: Once an appointment is confirmed, customers can only add appliances, add Specific Areas levels (`+$50/level`), add Pet Detailing (`+$35`), or update notes. Base service tier (`Standard` vs `Deep` vs `Move-In/Out`), home dimensions (bedrooms, full/half baths, sq ft), schedule frequency, and already-confirmed add-ons are locked as a floor and cannot be lowered or removed online.
@@ -37,7 +37,8 @@ those documents authoritative rather than duplicating their full requirements.
     - Verified `updateToken` edits use overlap matching against remote Google Calendar (`gcal`) intervals so varying calendar event end times on the customer's locked date/window never trigger false `409 SLOT_ALREADY_BOOKED` errors.
     - Customers receive a reset `[UPDATED APPOINTMENT]` receipt email listing their additions/updates, `Previous Total`, `Updated Total`, all current options/add-ons, locked appointment date/time block, and `.ics` calendar attachment (with zero owner-only Finish-Early links).
   - **Fail-Closed Delivery Boundary & Zero-Leak Fallback**: If neither `RESEND_API_KEY` nor `EMAIL_WEBHOOK_URL` is configured (`503 EMAIL_PROVIDER_UNCONFIGURED`), if an Apps Script webhook returns HTML instead of JSON, or if Apps Script reports `customerEmailSent !== true` (`502 EMAIL_DISPATCH_FAILED`), `/api/estimate-request` fails closed with an `ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE` banner and a Retry button when no confirmed `updateToken` exists, and returns a scrubbed pre-addressed `mailto:` link (never containing owner-only Finish-Early URLs) and `.ics` calendar download.
-- Security and intake changes are implemented and tested locally. **Pending live deployment push and Apps Script `Manage deployments` update to `2026-11-v5` on the owner's Google account.**
+    - **Proactive Booking-Loop, Replay, Injection & Webhook Hardening (`2026-12-01`)**: Online edits per booking are capped at `5` (`400 MAX_UPDATES_REACHED`) with tighter edit burst throttling (`10 / 10 min` per booking ref and per IP), replayed older `updateToken`s that try to roll back a confirmed upgrade are blocked (`409 STALE_UPDATE_TOKEN`), `specificAreasText` and `serviceDetails` enforce the same URL/phishing, payment-card, and `<`/`>` guards as contact notes, owner Finish-Early URLs always use `PUBLIC_SITE_URL` or the canonical production origin (never untrusted `Origin`/`X-Forwarded-Host`), API endpoints resolve client IPs from trusted Vercel edge headers (`x-vercel-forwarded-for` / `x-real-ip`), in-memory rate-limit/idempotency maps prune automatically, and Apps Script (`2026-12-v7`) supports HMAC-SHA256 `webhookAuth` verification via `WEBHOOK_SECRET` Script Property matching Vercel's `EMAIL_WEBHOOK_SECRET`.
+- Security and intake changes are implemented and tested locally. **Pending live Vercel deploy and Apps Script `Manage deployments` update to `2026-12-v7` on the owner's Google account.**
 
 ## What changed and where
 
@@ -52,9 +53,9 @@ those documents authoritative rather than duplicating their full requirements.
 
 ## Verification record
 
-- Locally verified (`2026-11-26`) via `node --check assets/js/*.js server/*.mjs`, `npm run build` (`13/13` unit/integration tests + `26` approved public files built in `dist/`), and `CHROME_PATH=/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell npm run test:browser` (`4/4` Chrome CDP checks passed: calculator with Extra Living Room / 8 Starting From add-ons / Service Details / 50% in-person deposit / removed customer hours, two-column Review Estimate modal with vertical scroll-snap date wheel / live green contact checkmarks / mobile collapsible summary / sticky bottom bar, Commercial `Custom Quote at Walkthrough` & Overnight schedule preference without dollar prices, desktop + mobile screenshots with zero horizontal overflow, local fonts, CSP attack probes, JS-disabled check, and `/api/finish-early` strict CSP check).
+- Locally verified (`2026-12-01`) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm audit --omit=dev` (`0` vulnerabilities, `0` external runtime dependencies), `npm run build`, and `CHROME_PATH=/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell npm run test:browser`, including `METHOD:PUBLISH` `.ics` generation, Commercial Walkthrough edit + notes update flow, `MAX_UPDATES_REACHED` (5-edit cap), `STALE_UPDATE_TOKEN` replay block, `specificAreasText` phishing/card/tag rejection, canonical Finish-Early link host-poisoning guard, `resolveClientIp` proxy header handling, and signed `webhookAuth` payload verification.
 - Documentation aligned (`2026-11-28`): Updated `AGENTS.md`, `README.md`, `SECURITY.md`, added root `DESIGN.md` and `LAUNCH.md`, and added top handoff pointers to historical `docs/SECURITY-BASELINE.md` and `docs/SECURITY-ROADMAP.md` (all kept outside `security/public-files.json` / `dist/`).
-- Live verification status: The owner reported that live Vercel hosting, automated email delivery, and Google Calendar sync were verified externally on an earlier deployment. Re-running `npm run security:verify -- https://www.smartsprosolutions.com` and confirming Google Apps Script (`2026-11-v5`) + latest Commercial walkthrough changes on the live domain remains **unverified** from this workspace (see `LAUNCH.md`).
+- Live verification status: The owner reported that live Vercel hosting, automated email delivery, and Google Calendar sync were verified externally on an earlier deployment. Repo-side fixes (`METHOD:PUBLISH` `.ics`, edit-loop/replay/injection/host/IP hardening, signed `webhookAuth`) and Apps Script `2026-12-v7` are implemented and verified locally; live Vercel deploy, Apps Script `2026-12-v7` redeploy, optional `WEBHOOK_SECRET` / `EMAIL_WEBHOOK_SECRET` pairing, and live re-test remain **unverified** until deployed (see `LAUNCH.md`).
 
 ## Configuring automated email & bidirectional Google Calendar in Vercel
 
@@ -94,56 +95,31 @@ those documents authoritative rather than duplicating their full requirements.
          .setMimeType(ContentService.MimeType.JSON);
      }
 
-     function findMatchingBookingItems_(cal, refCodes, dateHints) {
-       const refs = [];
-       for (let r = 0; r < refCodes.length; r++) {
-         const code = String(refCodes[r] || '').trim();
-         if (code && refs.indexOf(code) === -1) refs.push(code);
-       }
-       if (refs.length === 0) return [];
-
-       const candidates = [];
-       const searchStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-       const searchEnd = new Date(Date.now() + 400 * 24 * 60 * 60 * 1000);
-       for (let r = 0; r < refs.length; r++) {
-         const hits = cal.getEvents(searchStart, searchEnd, { search: refs[r] });
-         for (let i = 0; i < hits.length; i++) {
-           candidates.push(hits[i]);
-         }
-       }
-
-       const seenDates = {};
-       for (let d = 0; d < dateHints.length; d++) {
-         const iso = String(dateHints[d] || '').trim();
-         if (!iso || seenDates[iso]) continue;
-         seenDates[iso] = true;
-         const baseMs = new Date(iso + 'T12:00:00Z').getTime();
-         if (!isNaN(baseMs)) {
-           const dayStart = new Date(baseMs - 24 * 60 * 60 * 1000);
-           const dayEnd = new Date(baseMs + 24 * 60 * 60 * 1000);
-           const dayEvents = cal.getEvents(dayStart, dayEnd);
-           for (let j = 0; j < dayEvents.length; j++) {
-             candidates.push(dayEvents[j]);
-           }
-         }
-       }
-
-       const seenSeriesIds = {};
-       const seenEventIds = {};
-       const matches = [];
-       for (let k = 0; k < candidates.length; k++) {
-         const ev = candidates[k];
+     function collectMatchingEvents_(events, refs, seenSeriesIds, seenEventIds, matches, maxInspect) {
+       const limit = maxInspect ? Math.min(events.length, maxInspect) : events.length;
+       for (let k = 0; k < limit; k++) {
+         const ev = events[k];
          try {
            const t = ev.getTitle() || '';
-           const desc = ev.getDescription() || '';
            let hasRef = false;
+           let desc = '';
            for (let r = 0; r < refs.length; r++) {
-             if (t.indexOf(refs[r]) !== -1 || desc.indexOf(refs[r]) !== -1) {
+             if (t.indexOf(refs[r]) !== -1) {
                hasRef = true;
                break;
              }
            }
+           if (!hasRef) {
+             desc = ev.getDescription() || '';
+             for (let r = 0; r < refs.length; r++) {
+               if (desc.indexOf(refs[r]) !== -1) {
+                 hasRef = true;
+                 break;
+               }
+             }
+           }
            if (!hasRef) continue;
+           if (!desc) desc = ev.getDescription() || '';
 
            if (ev.isRecurringEvent()) {
              const series = ev.getEventSeries();
@@ -177,13 +153,56 @@ those documents authoritative rather than duplicating their full requirements.
            // Ignore inaccessible event
          }
        }
+     }
+
+     function findMatchingBookingItems_(cal, refCodes, dateHints) {
+       const refs = [];
+       for (let r = 0; r < refCodes.length; r++) {
+         const code = String(refCodes[r] || '').trim();
+         if (code && refs.indexOf(code) === -1) refs.push(code);
+       }
+       if (refs.length === 0) return [];
+
+       const seenSeriesIds = {};
+       const seenEventIds = {};
+       const matches = [];
+
+       // 1. Fast path: inspect the exact target date window (+/- 1 day) first.
+       // Avoids scanning 400+ days of weekly recurring occurrences and prevents CalendarApp burst throttling.
+       const seenDates = {};
+       for (let d = 0; d < dateHints.length; d++) {
+         const iso = String(dateHints[d] || '').trim();
+         if (!iso || seenDates[iso]) continue;
+         seenDates[iso] = true;
+         const baseMs = new Date(iso + 'T12:00:00Z').getTime();
+         if (!isNaN(baseMs)) {
+           const dayStart = new Date(baseMs - 24 * 60 * 60 * 1000);
+           const dayEnd = new Date(baseMs + 24 * 60 * 60 * 1000);
+           const dayEvents = cal.getEvents(dayStart, dayEnd);
+           collectMatchingEvents_(dayEvents, refs, seenSeriesIds, seenEventIds, matches, 0);
+         }
+       }
+
+       if (matches.length > 0) {
+         return matches;
+       }
+
+       // 2. Bounded fallback search only if the event was manually moved off its original date.
+       const searchStart = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+       const searchEnd = new Date(Date.now() + 120 * 24 * 60 * 60 * 1000);
+       for (let r = 0; r < refs.length; r++) {
+         const hits = cal.getEvents(searchStart, searchEnd, { search: refs[r] });
+         collectMatchingEvents_(hits, refs, seenSeriesIds, seenEventIds, matches, 20);
+         if (matches.length > 0) break;
+       }
        return matches;
      }
 
-     function deleteMatchedItems_(items) {
+     function deleteMatchedItems_(items, excludeId) {
        let count = 0;
        for (let i = 0; i < items.length; i++) {
          const item = items[i];
+         if (excludeId && item.id && item.id === excludeId) continue;
          try {
            if (item.isSeries && item.series) {
              item.series.deleteEventSeries();
@@ -211,21 +230,6 @@ those documents authoritative rather than duplicating their full requirements.
          return cal.createEventSeries(summary, startDt, endDt, monthlyRule, options);
        }
        return cal.createEvent(summary, startDt, endDt, options);
-     }
-
-     function verifyCreatedEventExists_(cal, refCode, startDt, endDt) {
-       if (!refCode) return true;
-       const winStart = new Date(startDt.getTime() - 60000);
-       const winEnd = new Date(endDt.getTime() + 60000);
-       const check = cal.getEvents(winStart, winEnd);
-       for (let i = 0; i < check.length; i++) {
-         const t = check[i].getTitle() || '';
-         const d = check[i].getDescription() || '';
-         if (t.indexOf(refCode) !== -1 || d.indexOf(refCode) !== -1) {
-           return true;
-         }
-       }
-       return false;
      }
 
      function syncBookingCalendarEvent_(cal, data) {
@@ -263,10 +267,19 @@ those documents authoritative rather than duplicating their full requirements.
          }
          const freqChanged = Boolean(prevFreq && prevFreq !== freq);
 
-         // Update existing event/series IN PLACE when recurrence frequency hasn't changed.
-         // Avoids Google Calendar deleting/shadowing newly recreated weekly series in the same execution.
-         if (!freqChanged && primary.isSeries === wantsRecurring) {
-           const extraDeleted = matches.length > 1 ? deleteMatchedItems_(matches.slice(1)) : 0;
+         let timeChanged = false;
+         try {
+           if (primary.event) {
+             const startDiff = Math.abs(primary.event.getStartTime().getTime() - startDt.getTime());
+             const endDiff = Math.abs(primary.event.getEndTime().getTime() - endDt.getTime());
+             timeChanged = startDiff > 60000 || endDiff > 60000;
+           }
+         } catch (timeErr) {
+           timeChanged = false;
+         }
+
+         // Update existing event/series IN PLACE first before cleaning any duplicate items.
+         if (!freqChanged && !timeChanged && primary.isSeries === wantsRecurring) {
            try {
              if (primary.isSeries && primary.series) {
                primary.series.setTitle(summary);
@@ -275,32 +288,69 @@ those documents authoritative rather than duplicating their full requirements.
                primary.event.setTitle(summary);
                primary.event.setDescription(descriptionText);
              }
+             const extraDeleted = matches.length > 1 ? deleteMatchedItems_(matches.slice(1), primary.id) : 0;
              return { mode: 'updated_in_place', deletedOldCount: extraDeleted, verifiedExists: true };
            } catch (inPlaceErr) {
-             // Fall through to clean delete + recreate below if series became inaccessible
+             // Fall through to create-before-delete replacement below
            }
          }
        }
 
-       const deletedCount = matches.length > 0 ? deleteMatchedItems_(matches) : 0;
-       if (deletedCount > 0) {
-         Utilities.sleep(1500);
-       }
+       // Create-before-delete replacement: guarantees the new calendar event/series exists
+       // before any prior item is removed, so an update can never leave the calendar empty.
+       const created = createBookingEventOrSeries_(cal, summary, startDt, endDt, freq, options);
+       const createdId = created && created.getId ? created.getId() : '';
+       const deletedCount = matches.length > 0 ? deleteMatchedItems_(matches, createdId) : 0;
+       return {
+         mode: matches.length > 0 ? 'replaced_create_first' : 'created',
+         deletedOldCount: deletedCount,
+         verifiedExists: Boolean(created)
+       };
+     }
 
-       createBookingEventOrSeries_(cal, summary, startDt, endDt, freq, options);
-       Utilities.sleep(400);
-       let verified = verifyCreatedEventExists_(cal, data.referenceCode, startDt, endDt);
-       if (!verified) {
-         Utilities.sleep(1200);
-         createBookingEventOrSeries_(cal, summary, startDt, endDt, freq, options);
-         Utilities.sleep(400);
-         verified = verifyCreatedEventExists_(cal, data.referenceCode, startDt, endDt);
+     function constantTimeEqualsHex_(a, b) {
+       const left = String(a || '').toLowerCase();
+       const right = String(b || '').toLowerCase();
+       if (!left || left.length !== right.length) return false;
+       let diff = 0;
+       for (let i = 0; i < left.length; i++) {
+         diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
        }
-       return { mode: 'recreated', deletedOldCount: deletedCount, verifiedExists: verified };
+       return diff === 0;
+     }
+
+     function verifyWebhookAuth_(data) {
+       const secret = PropertiesService.getScriptProperties().getProperty('WEBHOOK_SECRET');
+       if (!secret) return true; // Set WEBHOOK_SECRET in Project Settings -> Script Properties to enforce
+       const auth = data && data.webhookAuth;
+       if (!auth || typeof auth.ts !== 'string' || typeof auth.sig !== 'string') return false;
+       const tsNum = Number(auth.ts);
+       const nowSec = Math.floor(Date.now() / 1000);
+       if (!isFinite(tsNum) || Math.abs(nowSec - tsNum) > 300) return false;
+       const actionName = String(data.action || 'createBooking');
+       const refCode = String(data.referenceCode || '');
+       const msg = auth.ts + '.' + actionName + '.' + refCode;
+       const sigBytes = Utilities.computeHmacSha256Signature(msg, secret, Utilities.Charset.UTF_8);
+       let expectedHex = '';
+       for (let i = 0; i < sigBytes.length; i++) {
+         const b = (sigBytes[i] + 256) % 256;
+         expectedHex += (b < 16 ? '0' : '') + b.toString(16);
+       }
+       return constantTimeEqualsHex_(auth.sig, expectedHex);
      }
 
      function doPost(e) {
        const data = JSON.parse(e.postData.contents);
+       if (!verifyWebhookAuth_(data)) {
+         return ContentService
+           .createTextOutput(JSON.stringify({
+             ok: false,
+             scriptVersion: '2026-12-v7',
+             error: 'Unauthorized webhook request.'
+           }))
+           .setMimeType(ContentService.MimeType.JSON);
+       }
+
        const cal = CalendarApp.getDefaultCalendar();
 
        if (data.action === 'finishEarly') {
@@ -333,7 +383,7 @@ those documents authoritative rather than duplicating their full requirements.
            .setMimeType(ContentService.MimeType.JSON);
        }
 
-       const icsBlob = data.icsContent
+       const customerIcsBlob = data.icsContent
          ? Utilities.newBlob(
              data.icsContent,
              'text/calendar; charset=UTF-8',
@@ -341,18 +391,40 @@ those documents authoritative rather than duplicating their full requirements.
            )
          : null;
 
-       // 1. Send Owner Notification Email (with green UPDATED / blue Ref ID highlights & Finish-Early link)
-       MailApp.sendEmail({
-         to: data.to || 'smartsprosolutions@gmail.com',
-         name: 'Smarts Pro Solutions',
-         replyTo: data.replyTo || '',
-         subject: data.subject,
-         body: data.textBody,
-         htmlBody: data.htmlBody,
-         attachments: icsBlob ? [icsBlob] : []
-       });
+       // 1. Send Owner Notification Email (NO .ics attachment here because Step 3 syncs the owner's
+       //    Google Calendar directly; avoids Gmail "Unable to load event" cards and duplicate invites).
+       let ownerEmailSent = false;
+       let ownerEmailError = '';
+       try {
+         MailApp.sendEmail({
+           to: data.to || 'smartsprosolutions@gmail.com',
+           name: 'Smarts Pro Solutions',
+           replyTo: data.replyTo || '',
+           subject: data.subject,
+           body: data.textBody,
+           htmlBody: data.htmlBody
+         });
+         ownerEmailSent = true;
+       } catch (ownerErr) {
+         ownerEmailSent = false;
+         ownerEmailError = String(ownerErr && ownerErr.message ? ownerErr.message : ownerErr);
+       }
 
-       // 2. Send Customer Confirmation / Updated Receipt Email (tracked for fail-closed verification)
+       if (!ownerEmailSent) {
+         return ContentService
+           .createTextOutput(JSON.stringify({
+             ok: false,
+             scriptVersion: '2026-12-v7',
+             referenceCode: data.referenceCode || '',
+             ownerEmailSent: false,
+             ownerEmailError: ownerEmailError,
+             customerEmailSent: false,
+             customerEmailError: 'Skipped because owner email failed.'
+           }))
+           .setMimeType(ContentService.MimeType.JSON);
+       }
+
+       // 2. Send Customer Confirmation / Updated Receipt Email (with METHOD:PUBLISH .ics attachment)
        let customerEmailSent = false;
        let customerEmailError = '';
        if (data.customerEmail && data.customerEmail.to) {
@@ -364,7 +436,7 @@ those documents authoritative rather than duplicating their full requirements.
              subject: data.customerEmail.subject,
              body: data.customerEmail.textBody,
              htmlBody: data.customerEmail.htmlBody,
-             attachments: icsBlob ? [icsBlob] : []
+             attachments: customerIcsBlob ? [customerIcsBlob] : []
            });
            customerEmailSent = true;
          } catch (custErr) {
@@ -375,25 +447,39 @@ those documents authoritative rather than duplicating their full requirements.
          customerEmailError = 'Missing customerEmail payload.';
        }
 
-       // 3. Synchronize Google Calendar in place (or delete + recreate if recurrence changed)
-       const calResult = syncBookingCalendarEvent_(cal, data);
+       // 3. Synchronize Owner Google Calendar inside an isolated try/catch so a transient calendar
+       //    error never crashes doPost with an HTML error page after both emails already sent.
+       let calResult = { mode: 'skipped', deletedOldCount: 0, verifiedExists: false, error: '' };
+       try {
+         calResult = syncBookingCalendarEvent_(cal, data);
+       } catch (calErr) {
+         calResult = {
+           mode: 'error',
+           deletedOldCount: 0,
+           verifiedExists: false,
+           error: String(calErr && calErr.message ? calErr.message : calErr)
+         };
+       }
 
        return ContentService
          .createTextOutput(JSON.stringify({
            ok: true,
-           scriptVersion: '2026-11-v5',
+           scriptVersion: '2026-12-v7',
            referenceCode: data.referenceCode || '',
-           ownerEmailSent: true,
+           ownerEmailSent: ownerEmailSent,
            customerEmailSent: customerEmailSent,
            customerEmailError: customerEmailError,
-           deletedOldCount: calResult.deletedOldCount,
+           deletedOldCount: calResult.deletedOldCount || 0,
+           calendarSynced: calResult.mode !== 'error',
            calendarSyncMode: calResult.mode,
-           calendarVerified: calResult.verifiedExists
+           calendarSyncError: calResult.error || '',
+           calendarVerified: Boolean(calResult.verifiedExists)
          }))
          .setMimeType(ContentService.MimeType.JSON);
      }
      ```
-   - Click **Deploy -> Manage deployments -> Edit -> Version: New version** (keeping `Execute as: Me` and `Who has access: Anyone`) so your existing `EMAIL_WEBHOOK_URL` immediately serves the updated script (`2026-11-v5`). In Vercel, ensure `EMAIL_WEBHOOK_URL`, `FINISH_EARLY_SECRET` (random 32+ char string), and `PUBLIC_SITE_URL=https://www.smartsprosolutions.com` are saved.
+   - Click **Deploy -> Manage deployments -> Edit -> Version: New version** (keeping `Execute as: Me` and `Who has access: Anyone`) so your existing `EMAIL_WEBHOOK_URL` immediately serves the updated script (`2026-12-v7`).
+   - **Recommended proactive lock-down**: Generate one random 32+ character string, save it in Vercel as `EMAIL_WEBHOOK_SECRET`, and save the exact same string in Apps Script (**Project Settings -> Script Properties -> Add script property -> `WEBHOOK_SECRET`**). Once set in both places, any direct request to your Apps Script URL without a valid 5-minute HMAC signature is rejected immediately. Also ensure `EMAIL_WEBHOOK_URL`, `FINISH_EARLY_SECRET` (random 32+ char string), and `PUBLIC_SITE_URL=https://www.smartsprosolutions.com` are saved in Vercel.
 2. **Option B — Resend Transactional Email API (`RESEND_API_KEY`)**:
    - Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `OWNER_NOTIFICATION_EMAIL=smartsprosolutions@gmail.com`, and `FINISH_EARLY_SECRET` in Vercel.
 

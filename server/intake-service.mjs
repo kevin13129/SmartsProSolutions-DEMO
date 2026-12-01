@@ -22,6 +22,9 @@ export const BUSINESS_CLOSE_MINUTES = 16 * 60 + 30; // 4:30 PM
 export const FULL_DAY_MINUTES = BUSINESS_CLOSE_MINUTES - BUSINESS_OPEN_MINUTES; // 8.5 hours
 export const OVERNIGHT_OPEN_MINUTES = 18 * 60; // 6:00 PM
 export const OVERNIGHT_CLOSE_MINUTES = 27 * 60; // 3:00 AM (+1 day)
+export const MAX_UPDATES_PER_BOOKING = 5;
+const MAX_TRACKED_BUCKETS = 500;
+const IDEMPOTENCY_TTL_MS = 30 * 60 * 1000;
 
 const EPHEMERAL_FINISH_EARLY_SECRET = randomBytes(32).toString('hex');
 
@@ -299,7 +302,7 @@ function looksLikePaymentCard(str) {
 function containsPhishingOrUrlLinks(str) {
   if (typeof str !== 'string' || !str) return false;
   return (
-    /\b(?:https?:\/\/|www\.|mailto:|javascript:|bit\.ly\/|tinyurl\.com\/|t\.me\/|wa\.me\/)/i.test(
+    /\b(?:https?:\/\/|www\.|mailto:|javascript:|vbscript:|data:|bit\.ly\/|tinyurl\.com\/|t\.me\/|wa\.me\/)/i.test(
       str
     ) || /\b[a-z0-9-]+\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz)\/\S*/i.test(str)
   );
@@ -689,6 +692,29 @@ export function verifyBookingUpdateToken(token, secret = getFinishEarlySecret(),
   return verified;
 }
 
+/**
+ * Resolves the trusted client IP from proxy headers without trusting spoofable leftmost X-Forwarded-For entries.
+ * Prefers Vercel's edge-injected headers before falling back to the rightmost X-Forwarded-For hop or socket address.
+ */
+export function resolveClientIp(req) {
+  const headers = req?.headers || {};
+  const vercelForwarded = headers['x-vercel-forwarded-for'];
+  if (typeof vercelForwarded === 'string' && vercelForwarded.trim()) {
+    const parts = vercelForwarded.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  const realIp = headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) {
+    return realIp.trim();
+  }
+  const forwardedFor = headers['x-forwarded-for'];
+  if (typeof forwardedFor === 'string' && forwardedFor.trim()) {
+    const parts = forwardedFor.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return req?.socket?.remoteAddress || '127.0.0.1';
+}
+
 function resolvePublicSiteOrigin(headers = {}) {
   const configured = process.env.PUBLIC_SITE_URL;
   if (typeof configured === 'string' && configured.trim()) {
@@ -702,28 +728,11 @@ function resolvePublicSiteOrigin(headers = {}) {
     }
   }
 
-  const originHeader = headers.origin;
-  if (typeof originHeader === 'string' && originHeader.trim()) {
-    try {
-      const parsed = new URL(originHeader.trim());
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        return parsed.origin;
-      }
-    } catch {
-      // Fallback below
-    }
-  }
-
-  const rawHost = headers['x-forwarded-host'] || headers.host;
-  if (typeof rawHost === 'string' && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost.trim())) {
-    const cleanHost = rawHost.trim();
-    const isLocal = cleanHost.startsWith('localhost') || cleanHost.startsWith('127.0.0.1');
-    const proto = isLocal
-      ? 'http'
-      : String(headers['x-forwarded-proto'] || '').toLowerCase() === 'http'
-        ? 'http'
-        : 'https';
-    return `${proto}://${cleanHost}`;
+  // Only allow local loopback Host headers for local development/tests.
+  // Never trust arbitrary Origin or X-Forwarded-Host headers when generating owner action links.
+  const rawHost = headers.host;
+  if (typeof rawHost === 'string' && /^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/i.test(rawHost.trim())) {
+    return `http://${rawHost.trim()}`;
   }
 
   return DEFAULT_PUBLIC_SITE_URL;
@@ -1305,8 +1314,25 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     return { ok: false, status: 400, code: 'INVALID_PROPERTY_BOUNDS', error: 'Property dimensions are outside supported bounds.' };
   }
 
-  if (specificAreasText.length > 180 || containsControlChars(specificAreasText, false)) {
+  if (
+    specificAreasText.length > 180 ||
+    containsControlChars(specificAreasText, false) ||
+    /[<>]/.test(specificAreasText)
+  ) {
     return { ok: false, status: 400, code: 'INVALID_SPECIFIC_AREAS', error: 'Specific areas description is invalid.' };
+  }
+
+  if (containsPhishingOrUrlLinks(specificAreasText)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PHISHING_LINK_REJECTED',
+      error: 'For security and anti-phishing protection, website links and URLs are not permitted in contact or note fields.'
+    };
+  }
+
+  if (looksLikePaymentCard(specificAreasText)) {
+    return { ok: false, status: 400, code: 'SENSITIVE_DATA_REJECTED', error: 'Please do not include credit card or payment card numbers in your request.' };
   }
 
   if (serviceCategory !== 'commercial' && scopeMode === 'specific' && specificAreasText.length === 0) {
@@ -1316,7 +1342,8 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
   if (
     serviceDetails === null ||
     serviceDetails.length > 500 ||
-    containsControlChars(serviceDetails, false)
+    containsControlChars(serviceDetails, false) ||
+    /[<>]/.test(serviceDetails)
   ) {
     return { ok: false, status: 400, code: 'INVALID_SERVICE_DETAILS', error: 'Service details must be plain text under 500 characters.' };
   }
@@ -1592,7 +1619,7 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
     'VERSION:2.0',
     'PRODID:-//Smarts Pro Solutions//Cleaning Schedule//EN',
     'CALSCALE:GREGORIAN',
-    'METHOD:REQUEST',
+    'METHOD:PUBLISH',
     'BEGIN:VEVENT',
     `UID:${referenceCode}@smartsprosolutions.com`,
     `SEQUENCE:${Math.max(0, updateCount)}`,
@@ -1602,9 +1629,7 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
     ...(recurrence && recurrence.rrule ? [`RRULE:${recurrence.rrule}`] : []),
     `SUMMARY:${escapeIcsText(summary)}`,
     `DESCRIPTION:${escapeIcsText(descriptionLines.join('\n'))}`,
-    `ORGANIZER;CN=Smarts Pro Solutions:mailto:${ownerEmail}`,
-    `ATTENDEE;CN=${escapeIcsText(customer.fullName)};RSVP=TRUE:mailto:${customer.email}`,
-    'STATUS:TENTATIVE',
+    isOvernight ? 'STATUS:TENTATIVE' : 'STATUS:CONFIRMED',
     'END:VEVENT',
     'END:VCALENDAR'
   ];
@@ -2470,6 +2495,11 @@ async function assertWebhookJsonSuccess(response, label, { requireCustomerEmailC
     if (parsed && (parsed.ok === false || parsed.error)) {
       throw new Error(`${label} reported an error: ${parsed.error || 'execution failed'}`);
     }
+    if (parsed && parsed.ownerEmailSent === false) {
+      throw new Error(
+        `${label} could not send the owner notification email: ${parsed.ownerEmailError || 'owner mail dispatch failed'}`
+      );
+    }
     if (parsed && parsed.customerEmailSent === false) {
       throw new Error(
         `${label} could not send the customer confirmation email: ${parsed.customerEmailError || 'mail dispatch declined'}`
@@ -2550,8 +2580,17 @@ async function defaultMailTransport(emailPackage, validatedRecord, referenceCode
 
     const timestamp = String(Math.floor(Date.now() / 1000));
     const isUpdated = Boolean(validatedRecord.isUpdated || validatedRecord.previousReferenceCode);
+    const webhookAuth = webhookSecret
+      ? {
+          ts: timestamp,
+          sig: createHmac('sha256', webhookSecret)
+            .update(`${timestamp}.createBooking.${referenceCode}`)
+            .digest('hex')
+        }
+      : undefined;
     const bodyString = JSON.stringify({
       action: 'createBooking',
+      ...(webhookAuth ? { webhookAuth } : {}),
       referenceCode,
       previousReferenceCode: validatedRecord.previousReferenceCode || '',
       previousDate: validatedRecord.previousDate || '',
@@ -2624,7 +2663,20 @@ async function defaultCalendarActionTransport(payload) {
   }
 
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const bodyString = JSON.stringify(payload);
+  const actionName = String(payload?.action || 'finishEarly');
+  const refCode = String(payload?.referenceCode || '');
+  const webhookAuth = webhookSecret
+    ? {
+        ts: timestamp,
+        sig: createHmac('sha256', webhookSecret)
+          .update(`${timestamp}.${actionName}.${refCode}`)
+          .digest('hex')
+      }
+    : undefined;
+  const bodyString = JSON.stringify({
+    ...payload,
+    ...(webhookAuth ? { webhookAuth } : {})
+  });
   const headers = {
     'Content-Type': 'application/json',
     'X-SmartsPro-Timestamp': timestamp
@@ -3019,7 +3071,33 @@ export function createIntakeService({
     };
   }
 
+  function pruneExpiredState(nowMs) {
+    if (rateLimits.size > MAX_TRACKED_BUCKETS) {
+      for (const [k, entry] of rateLimits.entries()) {
+        if (nowMs >= entry.resetAt) rateLimits.delete(k);
+      }
+      while (rateLimits.size > MAX_TRACKED_BUCKETS) {
+        const oldestKey = rateLimits.keys().next().value;
+        if (oldestKey === undefined) break;
+        rateLimits.delete(oldestKey);
+      }
+    }
+    if (idempotencyStore.size > MAX_TRACKED_BUCKETS) {
+      for (const [k, entry] of idempotencyStore.entries()) {
+        if (!entry.createdAt || nowMs - entry.createdAt >= IDEMPOTENCY_TTL_MS) {
+          idempotencyStore.delete(k);
+        }
+      }
+      while (idempotencyStore.size > MAX_TRACKED_BUCKETS) {
+        const oldestKey = idempotencyStore.keys().next().value;
+        if (oldestKey === undefined) break;
+        idempotencyStore.delete(oldestKey);
+      }
+    }
+  }
+
   function checkRateLimit(bucketKey, nowMs, maxLimit = rateLimitMax) {
+    pruneExpiredState(nowMs);
     const existing = rateLimits.get(bucketKey);
     if (!existing || nowMs >= existing.resetAt) {
       rateLimits.set(bucketKey, { count: 1, resetAt: nowMs + rateLimitWindowMs });
@@ -3131,22 +3209,26 @@ export function createIntakeService({
     const payloadHash = createHash('sha256').update(rawBody, 'utf8').digest('hex');
     if (idempotencyKey && idempotencyStore.has(idempotencyKey)) {
       const existing = idempotencyStore.get(idempotencyKey);
-      if (existing.payloadHash !== payloadHash) {
+      if (existing.createdAt && nowMs - existing.createdAt >= IDEMPOTENCY_TTL_MS) {
+        idempotencyStore.delete(idempotencyKey);
+      } else {
+        if (existing.payloadHash !== payloadHash) {
+          return {
+            status: 409,
+            headers: { 'Cache-Control': 'no-store' },
+            body: {
+              success: false,
+              code: 'IDEMPOTENCY_KEY_REUSE',
+              message: 'Idempotency key was already used with a different request payload.'
+            }
+          };
+        }
         return {
-          status: 409,
-          headers: { 'Cache-Control': 'no-store' },
-          body: {
-            success: false,
-            code: 'IDEMPOTENCY_KEY_REUSE',
-            message: 'Idempotency key was already used with a different request payload.'
-          }
+          status: existing.status,
+          headers: { 'Cache-Control': 'no-store', 'X-Idempotent-Replay': 'true' },
+          body: existing.body
         };
       }
-      return {
-        status: existing.status,
-        headers: { 'Cache-Control': 'no-store', 'X-Idempotent-Replay': 'true' },
-        body: existing.body
-      };
     }
 
     // 5. Strict JSON parse
@@ -3211,13 +3293,51 @@ export function createIntakeService({
         };
       }
       verifiedUpdate = updateCheck.payload;
-      const editBurstLimit = checkRateLimit(`edit:${clientIp}`, nowMs, Math.max(60, rateLimitMax * 10));
-      if (!editBurstLimit.allowed) {
+      const currentUpdateCount = Number.isInteger(verifiedUpdate.updateCount)
+        ? verifiedUpdate.updateCount
+        : 0;
+      if (currentUpdateCount >= MAX_UPDATES_PER_BOOKING) {
+        return {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'MAX_UPDATES_REACHED',
+            message:
+              'This appointment has reached the online edit limit. Please call (318) 564-4360 for any additional changes.'
+          }
+        };
+      }
+
+      // Reject replayed older update tokens that would bypass subsequent upgrades/price floors
+      const trackedBooking = localBookings.get(verifiedUpdate.ref);
+      if (
+        trackedBooking &&
+        Number.isInteger(trackedBooking.updateCount) &&
+        currentUpdateCount < trackedBooking.updateCount
+      ) {
+        return {
+          status: 409,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'STALE_UPDATE_TOKEN',
+            message:
+              'A newer update has already been saved for this appointment. Please refresh or call (318) 564-4360 for changes.'
+          }
+        };
+      }
+
+      const editMax = Math.max(10, rateLimitMax * 2);
+      const editRefLimit = checkRateLimit(`edit-ref:${verifiedUpdate.ref}`, nowMs, editMax);
+      const editIpLimit = checkRateLimit(`edit-ip:${clientIp}`, nowMs, editMax);
+      if (!editRefLimit.allowed || !editIpLimit.allowed) {
+        const retrySec = Math.max(editRefLimit.retryAfterSeconds, editIpLimit.retryAfterSeconds);
         return {
           status: 429,
           headers: {
             'Cache-Control': 'no-store',
-            'Retry-After': String(editBurstLimit.retryAfterSeconds)
+            'Retry-After': String(retrySec)
           },
           body: {
             success: false,
@@ -3533,6 +3653,7 @@ export function createIntakeService({
       frequency: record.quote.frequency,
       serviceLabel: serviceBadge,
       status: 'BOOKED',
+      updateCount: record.updateCount || 0,
       customerEmailHash: requesterEmailHash,
       syncedRemotely: deliveryResult.provider === 'webhook'
     });
@@ -3572,10 +3693,12 @@ export function createIntakeService({
     };
 
     if (idempotencyKey) {
+      pruneExpiredState(nowMs);
       idempotencyStore.set(idempotencyKey, {
         payloadHash,
         status: 200,
-        body: responseBody
+        body: responseBody,
+        createdAt: nowMs
       });
     }
 

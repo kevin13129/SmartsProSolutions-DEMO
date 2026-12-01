@@ -1,4 +1,4 @@
-import { defaultIntakeService, MAX_BODY_BYTES } from '../server/intake-service.mjs';
+import { defaultIntakeService, MAX_BODY_BYTES, resolveClientIp } from '../server/intake-service.mjs';
 import { headers as securityHeaders } from '../scripts/build.mjs';
 
 /**
@@ -43,10 +43,7 @@ export default async function handler(req, res) {
   }
 
   const rawBody = await readBoundedBody(req);
-  const forwardedFor = req.headers['x-forwarded-for'];
-  const clientIp = typeof forwardedFor === 'string'
-    ? forwardedFor.split(',')[0].trim()
-    : req.socket?.remoteAddress || '127.0.0.1';
+  const clientIp = resolveClientIp(req);
 
   const result = await defaultIntakeService.processEstimateRequest({
     rawBody,

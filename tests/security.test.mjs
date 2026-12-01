@@ -2065,4 +2065,401 @@ test('weekly-anchor hybrid pricing, Commercial-only Overnight Mon-Fri tentative 
   }
 });
 
+test('Commercial Walkthrough updates emit METHOD:PUBLISH ICS, tolerate isolated calendarSyncError when both emails succeed, and fail closed when ownerEmailSent is false', async () => {
+  const originalFetch = globalThis.fetch;
+  const webhookCalls = [];
+  let nextWebhookPayload = {
+    ok: true,
+    scriptVersion: '2026-11-v6',
+    ownerEmailSent: true,
+    customerEmailSent: true,
+    calendarSynced: true,
+    calendarSyncMode: 'created',
+    calendarVerified: true
+  };
+
+  process.env.EMAIL_WEBHOOK_URL = 'https://script.google.com/macros/s/test-v6-walkthrough-update/exec';
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).startsWith('https://script.google.com/')) {
+      const method = (init.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ ok: true, busyIntervals: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      webhookCalls.push(JSON.parse(init.body));
+      return new Response(JSON.stringify(nextWebhookPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return originalFetch(url, init);
+  };
+
+  try {
+    const service = createIntakeService({
+      nowFn: () => new Date('2026-11-28T15:00:00Z'),
+      includeBaselineSchedule: false,
+      rateLimitMax: 25,
+      finishEarlySecret: 'commercial-walkthrough-v6-secret-32-chars'
+    });
+
+    const initialPayload = {
+      customer: {
+        firstName: 'Jordan',
+        lastName: 'Tester',
+        phone: '(318) 555-0142',
+        email: 'jordan@example.com',
+        notes: ''
+      },
+      appointment: {
+        preferredDate: '2026-12-14',
+        preferredWindow: '11:00-14:00'
+      },
+      quote: {
+        serviceCategory: 'commercial',
+        serviceType: 'commercial',
+        propertyType: '',
+        scopeMode: 'full',
+        specificAreasText: '',
+        specificHours: 1,
+        bedrooms: 3,
+        fullBaths: 2,
+        halfBaths: 0,
+        sqft: 2000,
+        additionalInfo: { hasPets: '', lastCleaned: '', occupancy: '', condition: '' },
+        frequency: 'weekly',
+        addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
+      },
+      companyWebsite: ''
+    };
+
+    const initialRes = await service.processEstimateRequest({
+      rawBody: JSON.stringify(initialPayload),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.2.10'
+    });
+    assert.equal(initialRes.status, 200);
+    assert.equal(initialRes.body.success, true);
+    assert.equal(initialRes.body.verifiedEstimate.customQuoteAtWalkthrough, true);
+    assert.equal(initialRes.body.verifiedEstimate.priceDisplay, 'Custom Quote at Walkthrough');
+    assert.match(initialRes.body.icsContent, /METHOD:PUBLISH/);
+    assert.doesNotMatch(initialRes.body.icsContent, /METHOD:REQUEST/);
+    assert.doesNotMatch(initialRes.body.icsContent, /ORGANIZER;/);
+    assert.doesNotMatch(initialRes.body.icsContent, /ATTENDEE;/);
+    assert.match(initialRes.body.icsContent, /STATUS:CONFIRMED/);
+    assert.match(initialRes.body.icsContent, /SEQUENCE:0/);
+    assert.match(initialRes.body.icsContent, /RRULE:FREQ=WEEKLY/);
+
+    // Edit request adding Customer Notes, simulating isolated calendarSyncError while both emails succeeded
+    nextWebhookPayload = {
+      ok: true,
+      scriptVersion: '2026-11-v6',
+      ownerEmailSent: true,
+      customerEmailSent: true,
+      calendarSynced: false,
+      calendarSyncMode: 'error',
+      calendarSyncError: 'Transient CalendarApp quota error',
+      calendarVerified: false
+    };
+
+    const updatedRes = await service.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...initialPayload,
+        customer: {
+          ...initialPayload.customer,
+          notes: 'Testing again'
+        },
+        updateToken: initialRes.body.updateToken
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.2.10'
+    });
+    assert.equal(updatedRes.status, 200);
+    assert.equal(updatedRes.body.success, true);
+    assert.equal(updatedRes.body.referenceCode, initialRes.body.referenceCode);
+    assert.equal(updatedRes.body.isUpdated, true);
+    assert.equal(updatedRes.body.updateCount, 1);
+    assert.match(updatedRes.body.icsContent, /METHOD:PUBLISH/);
+    assert.match(updatedRes.body.icsContent, /SEQUENCE:1/);
+    assert.doesNotMatch(updatedRes.body.icsContent, /METHOD:REQUEST|ORGANIZER;|ATTENDEE;|finish-early/i);
+
+    const updateWebhook = webhookCalls[webhookCalls.length - 1];
+    assert.equal(updateWebhook.previousReferenceCode, initialRes.body.referenceCode);
+    assert.equal(updateWebhook.previousDate, '2026-12-14');
+    assert.equal(updateWebhook.previousFrequency, 'weekly');
+    assert.equal(updateWebhook.recurrence.frequency, 'weekly');
+    assert.match(updateWebhook.htmlBody, /\+ ADDED/);
+    assert.match(updateWebhook.htmlBody, /Testing again/);
+    assert.match(updateWebhook.htmlBody, /Custom Quote at Walkthrough/);
+
+    // Fail closed if Apps Script reports ownerEmailSent: false
+    nextWebhookPayload = {
+      ok: true,
+      scriptVersion: '2026-11-v6',
+      ownerEmailSent: false,
+      ownerEmailError: 'MailApp daily quota exceeded',
+      customerEmailSent: true
+    };
+    const ownerFailRes = await service.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...initialPayload,
+        appointment: { preferredDate: '2026-12-15', preferredWindow: '11:00-14:00' }
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.2.11'
+    });
+    assert.equal(ownerFailRes.status, 502);
+    assert.equal(ownerFailRes.body.code, 'EMAIL_DISPATCH_FAILED');
+    assert.doesNotMatch(decodeURIComponent(ownerFailRes.body.fallbackMailtoUrl), /finish-early/i);
+  } finally {
+    delete process.env.EMAIL_WEBHOOK_URL;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proactive booking-loop, stale-token replay, injection, host-poisoning, webhookAuth, and IP-spoofing defenses hold', async () => {
+  const { MAX_UPDATES_PER_BOOKING, resolveClientIp } = await import('../server/intake-service.mjs');
+  assert.equal(MAX_UPDATES_PER_BOOKING, 5);
+
+  // 1. Trusted IP resolution ignores spoofed leftmost X-Forwarded-For entries
+  assert.equal(
+    resolveClientIp({
+      headers: {
+        'x-forwarded-for': '203.0.113.99, 198.51.100.7',
+        'x-vercel-forwarded-for': '198.51.100.7'
+      },
+      socket: { remoteAddress: '127.0.0.1' }
+    }),
+    '198.51.100.7'
+  );
+  assert.equal(
+    resolveClientIp({
+      headers: { 'x-forwarded-for': '1.1.1.1, 198.51.100.8' },
+      socket: { remoteAddress: '127.0.0.1' }
+    }),
+    '198.51.100.8'
+  );
+
+  const sentEmails = [];
+  const service = createIntakeService({
+    nowFn: () => new Date('2026-11-28T15:00:00Z'),
+    includeBaselineSchedule: false,
+    rateLimitMax: 25,
+    finishEarlySecret: 'proactive-audit-test-secret-32-chars-ok',
+    mailTransport: async (emailPackage, record, referenceCode) => {
+      sentEmails.push({ emailPackage, record, referenceCode });
+      return { delivered: true, provider: 'test-double' };
+    }
+  });
+
+  const makeValid = (overrides = {}) => ({
+    customer: {
+      firstName: 'Alex',
+      lastName: 'Morgan',
+      phone: '(318) 555-0188',
+      email: 'alex.morgan@example.com',
+      notes: '',
+      ...(overrides.customer || {})
+    },
+    appointment: {
+      preferredDate: '2026-12-16',
+      preferredWindow: '08:00-11:00',
+      ...(overrides.appointment || {})
+    },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      specificAreasText: '',
+      specificHours: 1,
+      serviceDetails: '',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      extraLivingRooms: 0,
+      sqft: 1800,
+      additionalInfo: {
+        hasPets: 'no',
+        lastCleaned: 'Within the last month',
+        occupancy: 'Occupied, we live there',
+        condition: 'Well maintained'
+      },
+      frequency: 'weekly',
+      addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 },
+      ...(overrides.quote || {})
+    },
+    companyWebsite: ''
+  });
+
+  // 2. Injection guards on specificAreasText & serviceDetails (URLs, payment cards, HTML tags)
+  const phishSpecific = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makeValid({
+        quote: { scopeMode: 'specific', specificHours: 1, specificAreasText: 'Check https://evil-phish.xyz/login' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.5.1'
+  });
+  assert.equal(phishSpecific.status, 400);
+  assert.equal(phishSpecific.body.code, 'PHISHING_LINK_REJECTED');
+
+  const cardSpecific = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makeValid({
+        quote: { scopeMode: 'specific', specificHours: 1, specificAreasText: 'Card 4111-1111-1111-1111' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.5.1'
+  });
+  assert.equal(cardSpecific.status, 400);
+  assert.equal(cardSpecific.body.code, 'SENSITIVE_DATA_REJECTED');
+
+  const tagSpecific = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makeValid({
+        quote: { scopeMode: 'specific', specificHours: 1, specificAreasText: '<img src=x onerror=alert(1)>' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.5.1'
+  });
+  assert.equal(tagSpecific.status, 400);
+  assert.equal(tagSpecific.body.code, 'INVALID_SPECIFIC_AREAS');
+
+  const tagDetails = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makeValid({ quote: { serviceDetails: '<script>alert(1)</script>' } })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.5.1'
+  });
+  assert.equal(tagDetails.status, 400);
+  assert.equal(tagDetails.body.code, 'INVALID_SERVICE_DETAILS');
+
+  // 3. Host / X-Forwarded-Host / Origin spoofing cannot poison owner Finish-Early link
+  const origPublicSite = process.env.PUBLIC_SITE_URL;
+  delete process.env.PUBLIC_SITE_URL;
+  try {
+    const initialRes = await service.processEstimateRequest({
+      rawBody: JSON.stringify(makeValid()),
+      headers: {
+        'content-type': 'application/json',
+        'x-forwarded-host': 'attacker.evil.example',
+        origin: 'https://attacker.evil.example'
+      },
+      clientIp: '10.0.5.2'
+    });
+    assert.equal(initialRes.status, 200);
+    const finishUrl = new URL(sentEmails[sentEmails.length - 1].emailPackage.finishEarlyUrl);
+    assert.equal(finishUrl.origin, 'https://www.smartsprosolutions.com');
+
+    // 4. Stale-token replay downgrade attack blocked (409 STALE_UPDATE_TOKEN)
+    const tokenV0 = initialRes.body.updateToken;
+    const upgrade1 = await service.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...makeValid({ quote: { addons: { fridge: 1, fridgeDouble: 0, oven: 0, pets: 0 } } }),
+        updateToken: tokenV0
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.5.2'
+    });
+    assert.equal(upgrade1.status, 200);
+    assert.equal(upgrade1.body.updateCount, 1);
+
+    // Replaying tokenV0 (which had lower total) to roll back the fridge add-on must fail with 409
+    const staleReplay = await service.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...makeValid({ quote: { addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 } } }),
+        updateToken: tokenV0
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.5.2'
+    });
+    assert.equal(staleReplay.status, 409);
+    assert.equal(staleReplay.body.code, 'STALE_UPDATE_TOKEN');
+
+    // 5. Unlimited edit loop capped at MAX_UPDATES_PER_BOOKING (5 edits) -> 6th returns 400 MAX_UPDATES_REACHED
+    let activeToken = upgrade1.body.updateToken;
+    for (let i = 2; i <= MAX_UPDATES_PER_BOOKING; i++) {
+      const nextEdit = await service.processEstimateRequest({
+        rawBody: JSON.stringify({
+          ...makeValid({ quote: { addons: { fridge: i, fridgeDouble: 0, oven: 0, pets: 0 } } }),
+          updateToken: activeToken
+        }),
+        headers: { 'content-type': 'application/json' },
+        clientIp: '10.0.5.2'
+      });
+      assert.equal(nextEdit.status, 200);
+      assert.equal(nextEdit.body.updateCount, i);
+      activeToken = nextEdit.body.updateToken;
+    }
+
+    const sixthEdit = await service.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...makeValid({
+          customer: { notes: 'One more edit past cap' },
+          quote: { addons: { fridge: 5, fridgeDouble: 0, oven: 0, pets: 0 } }
+        }),
+        updateToken: activeToken
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.5.2'
+    });
+    assert.equal(sixthEdit.status, 400);
+    assert.equal(sixthEdit.body.code, 'MAX_UPDATES_REACHED');
+  } finally {
+    if (origPublicSite !== undefined) process.env.PUBLIC_SITE_URL = origPublicSite;
+  }
+
+  // 6. Webhook body includes HMAC-SHA256 webhookAuth when EMAIL_WEBHOOK_SECRET is configured
+  const origFetch = globalThis.fetch;
+  const capturedBodies = [];
+  process.env.EMAIL_WEBHOOK_URL = 'https://script.google.com/macros/s/test-hmac-body-auth/exec';
+  process.env.EMAIL_WEBHOOK_SECRET = 'test-shared-webhook-secret-32-chars-ok';
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).startsWith('https://script.google.com/')) {
+      if ((init.method || 'GET').toUpperCase() === 'GET') {
+        return new Response(JSON.stringify({ ok: true, busyIntervals: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      capturedBodies.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ ok: true, ownerEmailSent: true, customerEmailSent: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return origFetch(url, init);
+  };
+  try {
+    const webhookService = createIntakeService({
+      nowFn: () => new Date('2026-11-28T15:00:00Z'),
+      includeBaselineSchedule: false,
+      finishEarlySecret: 'proactive-webhook-secret-32-chars-ok'
+    });
+    const res = await webhookService.processEstimateRequest({
+      rawBody: JSON.stringify(makeValid({ appointment: { preferredDate: '2026-12-17', preferredWindow: '11:00-14:00' } })),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.5.9'
+    });
+    assert.equal(res.status, 200);
+    assert.equal(capturedBodies.length, 1);
+    assert.ok(capturedBodies[0].webhookAuth);
+    assert.match(capturedBodies[0].webhookAuth.ts, /^\d+$/);
+    assert.match(capturedBodies[0].webhookAuth.sig, /^[0-9a-f]{64}$/);
+  } finally {
+    delete process.env.EMAIL_WEBHOOK_URL;
+    delete process.env.EMAIL_WEBHOOK_SECRET;
+    globalThis.fetch = origFetch;
+  }
+});
+
+
+
 

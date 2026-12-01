@@ -2,7 +2,7 @@
 
 Use this checklist before handing off changes or releasing to production. Leave any check unchecked (`[ ]`) until you have actually executed and observed it on the revision being released.
 
-Detailed security controls, Google Apps Script (`2026-11-v5`) setup, and the hosting/account checklist live in **[docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md)** and **[docs/SECURITY-BASELINE.md](docs/SECURITY-BASELINE.md)**.
+Detailed security controls, Google Apps Script (`2026-12-v7`) setup, and the hosting/account checklist live in **[docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md)** and **[docs/SECURITY-BASELINE.md](docs/SECURITY-BASELINE.md)**.
 
 ---
 
@@ -67,7 +67,7 @@ npm run test:browser
 *Note: The owner reported that an earlier live Vercel deployment, automated email delivery, and Google Calendar sync were verified externally. Re-run the checks below after pushing the latest revision:*
 
 - [ ] Latest commit deployed to Vercel with `dist` output directory and zero conflicting dashboard header overrides.
-- [ ] Required Vercel Environment Variables confirmed (`OWNER_NOTIFICATION_EMAIL`, `EMAIL_WEBHOOK_URL` or `RESEND_API_KEY`, `FINISH_EARLY_SECRET`, `PUBLIC_SITE_URL`) and Google Apps Script deployed as version **`2026-11-v5`**.
+- [ ] Required Vercel Environment Variables confirmed (`OWNER_NOTIFICATION_EMAIL`, `EMAIL_WEBHOOK_URL` or `RESEND_API_KEY`, `EMAIL_WEBHOOK_SECRET`, `FINISH_EARLY_SECRET`, `PUBLIC_SITE_URL`) and Google Apps Script deployed as version **`2026-12-v7`** (with matching `WEBHOOK_SECRET` Script Property).
 - [ ] Run canonical HTTPS deployment verifier against the live origin:
   ```sh
   npm run security:verify -- https://www.smartsprosolutions.com
