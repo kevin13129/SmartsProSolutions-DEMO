@@ -372,7 +372,7 @@ try {
   const contactCapture = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(resolve(artifacts, 'contact-mobile.png'), Buffer.from(contactCapture.data, 'base64'));
   assert.deepEqual(await evaluate('window.__violations'), [], 'Interactions triggered CSP');
-  assert.ok(responses.filter(response => response.url.startsWith(base)).every(response => response.status === 200), 'A page asset failed to load');
+  assert.ok(responses.filter(response => response.url.startsWith(base)).every(response => response.status === 200 || (response.status === 206 && response.url.endsWith('.mp4'))), 'A page asset failed to load');
   assert.ok(requests.every(url => url.startsWith(base)), 'Unexpected third-party network request');
   assert.equal(await evaluate('[...document.fonts].filter(font => font.status === "loaded").length'), 3);
   console.log('PASS calculator, estimate modal, vertical date wheel, live validation, mobile layout, local fonts, and legacy cleanup');

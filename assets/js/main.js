@@ -7,6 +7,18 @@
 (function () {
   'use strict';
 
+  // --- 0. Always Start at the Hero Section on Fresh Load (Unless a Section Hash Was Requested) ---
+  if ('scrollRestoration' in window.history) {
+    window.history.scrollRestoration = 'manual';
+  }
+  const resetToHeroIfNoHash = () => {
+    if (!window.location.hash) {
+      window.scrollTo(0, 0);
+    }
+  };
+  resetToHeroIfNoHash();
+  window.addEventListener('pageshow', resetToHeroIfNoHash);
+
   // --- 1. Slide-Out Mobile Drawer Navigation ---
   const mobileToggle = document.getElementById('mobile-nav-toggle');
   const drawerOverlay = document.getElementById('mobile-drawer-overlay');
@@ -174,115 +186,305 @@
     });
   }
 
-  // --- 5. Widescreen Hero Slideshow & Spotlight Transitions ---
-  const heroSlides = document.querySelectorAll('.hero-slide');
-  const heroTabs = document.querySelectorAll('.hero-slide-tab');
-  const spotlightCard = document.getElementById('hero-spotlight-card');
-  const prevBtn = document.getElementById('hero-slide-prev');
-  const nextBtn = document.getElementById('hero-slide-next');
-  const stepEl = document.getElementById('hero-active-step');
-  const catEl = document.getElementById('hero-active-category');
-  const titleEl = document.getElementById('hero-active-title');
-  const descEl = document.getElementById('hero-active-desc');
+  // --- 5. Full-Bleed Slow-Motion Hero Video Reel, Fallbacks & Service Preview Card ---
+  const heroLauncherBtns = document.querySelectorAll('.hero-service-btn');
+  const heroFallbackImgs = document.querySelectorAll('.hero-fallback-img');
+  const heroVideos = document.querySelectorAll('.hero-bg-video');
+  const heroPreviewCard = document.getElementById('hero-service-preview');
+  const heroPreviewTag = document.getElementById('hero-preview-tag');
+  const heroPreviewTitle = document.getElementById('hero-preview-title');
+  const heroPreviewDesc = document.getElementById('hero-preview-desc');
+  const heroPreviewBullet1 = document.getElementById('hero-preview-bullet-1');
+  const heroPreviewBullet2 = document.getElementById('hero-preview-bullet-2');
+  const heroPreviewBullet3 = document.getElementById('hero-preview-bullet-3');
+  const heroPreviewCta = document.getElementById('hero-preview-cta');
+  const heroPreviewCtaText = document.getElementById('hero-preview-cta-text');
+  const heroPrimaryCta = document.querySelector('.hero-primary-cta');
 
-  const slideCopy = [
-    {
-      step: '01 / 03',
-      category: 'Luxury Residential Homes',
-      title: 'Precision Recurring & One-Time Home Care',
-      desc: 'Meticulous detailing of living spaces, hardwood and stone floors, bedrooms, and high-touch surfaces with pet-friendly, detail-oriented care.'
+  const HERO_SERVICE_DETAILS = {
+    residential: {
+      tag: 'Residential cleaning',
+      title: 'Whole-Home Residential Care',
+      desc: "Standard recurring maintenance or intensive deep cleaning tailored to your home's layout.",
+      bullets: [
+        'Kitchens, baths, bedrooms, living rooms & floors',
+        'Weekly, bi-weekly, monthly, or one-time visits',
+        'Flat-rate online estimate — 50% deposit in person'
+      ],
+      ctaText: 'Start Residential Estimate'
     },
-    {
-      step: '02 / 03',
-      category: 'Deep Kitchen & Bath Restoration',
-      title: 'Intensive Hand-Scrubbed Detail & Move Turnovers',
-      desc: 'From marble countertops and stainless appliances to baseboards, cabinetry, and grout lines—restoring every corner to inspection-ready brilliance.'
+    moveinout: {
+      tag: 'Move-In / Move-Out',
+      title: 'Inspection-Ready Move Turnovers',
+      desc: 'Thorough empty-home detailing for houses, apartments, condos, and townhomes.',
+      bullets: [
+        'Inside empty cabinets, closets, drawers & baseboards',
+        'Kitchen appliances, baths & floor restoration',
+        'Flat-rate quote based on home size — no online payment'
+      ],
+      ctaText: 'Start Move-In / Out Estimate'
     },
-    {
-      step: '03 / 03',
-      category: 'Executive Commercial & Office Suites',
-      title: 'Dependable After-Hours & Scheduled Janitorial',
-      desc: 'Spotless conference rooms, reception lobbies, workstations, and restrooms maintained on your custom schedule across Shreveport and Bossier City.'
+    airbnb: {
+      tag: 'Airbnb & STR turnover',
+      title: 'Guest-Ready Short-Term Turnovers',
+      desc: 'Dependable resets between guests so your listing stays five-star clean.',
+      bullets: [
+        'Fresh linen resets, kitchen & bath sanitizing',
+        'Per-turnover or recurring host scheduling',
+        'Restock & readiness check before check-in'
+      ],
+      ctaText: 'Start Airbnb Estimate'
+    },
+    commercial: {
+      tag: 'Commercial & offices',
+      title: 'Commercial & Office Janitorial',
+      desc: 'Reliable daytime or after-hours care for offices, medical suites, lobbies, and retail.',
+      bullets: [
+        'Workstations, conference rooms, entry glass & restrooms',
+        'Custom Mon–Fri schedule including overnight options',
+        'Custom quote settled at your on-site walkthrough'
+      ],
+      ctaText: 'Request Commercial Walkthrough'
     }
-  ];
+  };
 
-  if (heroSlides.length > 0) {
-    let activeSlide = 0;
-    let slideTimer = null;
-    let copyTimer = null;
+  let activePreviewService = 'residential';
+  let previewSwapTimer = null;
 
-    const updateSpotlightCopy = (copy) => {
-      if (!copy) return;
-      if (stepEl) stepEl.textContent = copy.step;
-      if (catEl) catEl.textContent = copy.category;
-      if (titleEl) titleEl.textContent = copy.title;
-      if (descEl) descEl.textContent = copy.desc;
+  const updateHeroServicePreview = (serviceKey) => {
+    const info = HERO_SERVICE_DETAILS[serviceKey];
+    if (!info || !heroPreviewCard) return;
+    if (serviceKey === activePreviewService && heroPreviewTitle?.textContent === info.title) return;
+    activePreviewService = serviceKey;
+
+    const applyCopy = () => {
+      if (heroPreviewTag) heroPreviewTag.textContent = info.tag;
+      if (heroPreviewTitle) heroPreviewTitle.textContent = info.title;
+      if (heroPreviewDesc) heroPreviewDesc.textContent = info.desc;
+      if (heroPreviewBullet1) heroPreviewBullet1.textContent = info.bullets[0];
+      if (heroPreviewBullet2) heroPreviewBullet2.textContent = info.bullets[1];
+      if (heroPreviewBullet3) heroPreviewBullet3.textContent = info.bullets[2];
+      if (heroPreviewCta) heroPreviewCta.setAttribute('data-preview-service', serviceKey);
+      if (heroPreviewCtaText) heroPreviewCtaText.textContent = info.ctaText;
     };
 
-    const setHeroSlide = (index, animateCopy = true) => {
-      const nextIndex = (index + heroSlides.length) % heroSlides.length;
-      if (nextIndex === activeSlide && animateCopy) return;
-      activeSlide = nextIndex;
+    heroPreviewCard.classList.add('is-switching');
+    if (previewSwapTimer) clearTimeout(previewSwapTimer);
+    previewSwapTimer = setTimeout(() => {
+      applyCopy();
+      heroPreviewCard.classList.remove('is-switching');
+    }, 110);
+  };
 
-      heroSlides.forEach((slide, idx) => {
-        slide.classList.toggle('is-active', idx === activeSlide);
-      });
+  if (heroPreviewCta) {
+    heroPreviewCta.addEventListener('click', (event) => {
+      const serviceKey = heroPreviewCta.getAttribute('data-preview-service') || activePreviewService;
+      if (serviceKey && typeof window.selectCalculatorService === 'function') {
+        event.preventDefault();
+        window.selectCalculatorService(serviceKey);
+      }
+    });
+  }
 
-      heroTabs.forEach((tab, idx) => {
-        const isCurrent = idx === activeSlide;
-        tab.classList.remove('is-active');
-        tab.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
-        if (isCurrent) {
-          void tab.offsetWidth;
-          tab.classList.add('is-active');
-        }
-      });
+  if (heroPrimaryCta) {
+    heroPrimaryCta.addEventListener('click', (event) => {
+      if (activePreviewService && typeof window.selectCalculatorService === 'function') {
+        event.preventDefault();
+        window.selectCalculatorService(activePreviewService);
+      }
+    });
+  }
 
-      const currentCopy = slideCopy[activeSlide];
-      if (spotlightCard && animateCopy) {
-        spotlightCard.classList.add('is-transitioning');
-        if (copyTimer) clearTimeout(copyTimer);
-        copyTimer = setTimeout(() => {
-          updateSpotlightCopy(currentCopy);
-          spotlightCard.classList.remove('is-transitioning');
-        }, 160);
-      } else {
-        updateSpotlightCopy(currentCopy);
+  if (heroVideos.length > 0 || heroFallbackImgs.length > 0) {
+    const reducedMotionQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    const saveDataEnabled = Boolean(navigator.connection && navigator.connection.saveData);
+    const shouldAvoidVideoMotion = () =>
+      Boolean((reducedMotionQuery && reducedMotionQuery.matches) || saveDataEnabled);
+
+    const clipCount = Math.max(heroVideos.length, heroFallbackImgs.length);
+    let activeClip = 0;
+    let reelTimer = null;
+    const pauseTimeouts = new Map();
+
+    const ensureVideoLoaded = (video) => {
+      if (!video || video.dataset.failed === 'true') return;
+      const lazySrc = video.getAttribute('data-src');
+      if (!video.getAttribute('src') && lazySrc) {
+        video.setAttribute('src', lazySrc);
+        video.load();
       }
     };
 
-    const startSlideTimer = () => {
-      if (slideTimer) clearInterval(slideTimer);
-      slideTimer = setInterval(() => {
-        setHeroSlide(activeSlide + 1, true);
-      }, 5500);
+    const markVideoReady = (video) => {
+      if (!video || video.dataset.failed === 'true' || video.error) return;
+      if (video.readyState >= 2) {
+        video.classList.add('is-ready');
+      }
     };
 
-    heroTabs.forEach((tab) => {
-      tab.addEventListener('click', () => {
-        const target = Number(tab.getAttribute('data-slide-target'));
-        if (!Number.isNaN(target)) {
-          setHeroSlide(target, true);
-          startSlideTimer();
+    const playVideoSafely = (video) => {
+      if (!video || shouldAvoidVideoMotion() || video.dataset.failed === 'true') return;
+      ensureVideoLoaded(video);
+      video.muted = true;
+      video.playsInline = true;
+      markVideoReady(video);
+      try {
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              markVideoReady(video);
+            })
+            .catch(() => {
+              video.classList.remove('is-ready');
+            });
         }
+      } catch {
+        video.classList.remove('is-ready');
+      }
+    };
+
+    heroVideos.forEach((video) => {
+      video.addEventListener('loadeddata', () => markVideoReady(video));
+      video.addEventListener('canplay', () => markVideoReady(video));
+      video.addEventListener('playing', () => markVideoReady(video));
+      video.addEventListener('timeupdate', () => markVideoReady(video));
+      video.addEventListener('error', () => {
+        video.dataset.failed = 'true';
+        video.classList.remove('is-ready');
       });
     });
 
-    if (prevBtn) {
-      prevBtn.addEventListener('click', () => {
-        setHeroSlide(activeSlide - 1, true);
-        startSlideTimer();
+    const setActiveClip = (index) => {
+      if (clipCount === 0) return;
+      const nextIndex = ((Number(index) || 0) % clipCount + clipCount) % clipCount;
+      activeClip = nextIndex;
+
+      heroFallbackImgs.forEach((img) => {
+        const idx = Number(img.getAttribute('data-hero-fallback-index'));
+        img.classList.toggle('is-active', idx === activeClip);
+      });
+
+      heroVideos.forEach((video) => {
+        const idx = Number(video.getAttribute('data-video-index'));
+        const existingPause = pauseTimeouts.get(video);
+        if (existingPause) {
+          clearTimeout(existingPause);
+          pauseTimeouts.delete(video);
+        }
+
+        if (idx === activeClip) {
+          video.classList.add('is-active');
+          if (!shouldAvoidVideoMotion()) {
+            if (video.ended || video.currentTime > 7.5) {
+              try {
+                video.currentTime = 0;
+              } catch {
+                // Ignore seek error before metadata loads
+              }
+            }
+            playVideoSafely(video);
+          } else {
+            video.pause();
+            video.classList.remove('is-ready');
+          }
+        } else {
+          video.classList.remove('is-active');
+          const pauseId = setTimeout(() => {
+            try {
+              video.pause();
+            } catch {
+              // Ignore pause error
+            }
+            pauseTimeouts.delete(video);
+          }, 700);
+          pauseTimeouts.set(video, pauseId);
+        }
+      });
+    };
+
+    const stopReelTimer = () => {
+      if (reelTimer) {
+        clearInterval(reelTimer);
+        reelTimer = null;
+      }
+    };
+
+    const startReelTimer = () => {
+      stopReelTimer();
+      if (shouldAvoidVideoMotion() || clipCount < 2) return;
+      reelTimer = setInterval(() => {
+        if (!document.hidden) {
+          setActiveClip(activeClip + 1);
+        }
+      }, 8200);
+    };
+
+    const setActiveLauncherBtn = (activeBtn) => {
+      heroLauncherBtns.forEach((btn) => {
+        const isCurrent = btn === activeBtn;
+        btn.classList.toggle('is-active', isCurrent);
+        btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+      });
+      const serviceKey = activeBtn.getAttribute('data-hero-service');
+      if (serviceKey) {
+        updateHeroServicePreview(serviceKey);
+      }
+      const clipIndex = activeBtn.getAttribute('data-hero-clip');
+      if (clipIndex !== null) {
+        setActiveClip(Number(clipIndex));
+        startReelTimer();
+      }
+    };
+
+    heroLauncherBtns.forEach((btn) => {
+      btn.addEventListener('mouseenter', () => setActiveLauncherBtn(btn));
+      btn.addEventListener('focus', () => setActiveLauncherBtn(btn));
+      btn.addEventListener('click', () => {
+        setActiveLauncherBtn(btn);
+      });
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopReelTimer();
+        heroVideos.forEach((v) => {
+          try {
+            v.pause();
+          } catch {
+            // Ignore pause error
+          }
+        });
+      } else {
+        setActiveClip(activeClip);
+        startReelTimer();
+      }
+    });
+
+    if (reducedMotionQuery && typeof reducedMotionQuery.addEventListener === 'function') {
+      reducedMotionQuery.addEventListener('change', () => {
+        if (shouldAvoidVideoMotion()) {
+          stopReelTimer();
+          heroVideos.forEach((v) => {
+            try {
+              v.pause();
+            } catch {
+              // Ignore pause error
+            }
+            v.classList.remove('is-ready');
+          });
+        } else {
+          setActiveClip(activeClip);
+          startReelTimer();
+        }
       });
     }
 
-    if (nextBtn) {
-      nextBtn.addEventListener('click', () => {
-        setHeroSlide(activeSlide + 1, true);
-        startSlideTimer();
-      });
-    }
-
-    startSlideTimer();
+    setActiveClip(0);
+    startReelTimer();
   }
 
   // --- 6. Scroll-Reveal Viewport Observer ---

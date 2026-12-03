@@ -34,7 +34,7 @@ This document records the current visual system, audience, layout patterns, and 
 ### Single-Page Section Order (`index.html`)
 1. **Top Utility Bar** (desktop only; folds into mobile slide-out drawer): location, founded 2012, tagline, phone numbers, email.
 2. **Sticky Site Header**: logo (`assets/images/logo-transparent.png`), 5 anchor links (`Services`, `Commercial`, `Checklist`, `Why Smarts Pro`, `Contact`), direct phone button, `Instant Estimate` CTA, static **Google Profile** link badge (`https://share.google/qxRaiWqPZy8jyHRL2`), and mobile `Menu` drawer button (`#mobile-nav-toggle`).
-3. **Widescreen Hero Showcase**: 3-slide full-bleed background photography with architectural dark-navy overlay, left headline + dual CTAs (`Calculate Instant Quote`, `Explore Services`) + 3 trust badges, and right translucent spotlight card (`01 / 03` scene highlight + quick metrics).
+3. **Full-Bleed Slow-Motion Video Hero & One-Tap Estimate Launcher**: edge-to-edge compressed slow-motion cleaning video stage (`hero-floor-mop.mp4`, `hero-table-wipe.mp4`, `hero-glass-clean.mp4`, ~540–551 KB each, audio stripped, `-movflags +faststart`) layered over high-resolution fallback photography (`sparkle-kitchen.jpg`, `hero-home.jpg`, `commercial-office.jpg`) so the hero always renders crisply if videos fail, autoplay is blocked, or `prefers-reduced-motion` / `Save-Data` is enabled. On both desktop and mobile, the slow-motion video plays directly behind the entire hero section (from the plain `Outfit` headline through the elevated white 4-service one-tap estimate card and green `Calculate Instant Quote` CTA down to the `"No online payment"` trust check). On desktop (`> 1024px`), a glossy translucent glassmorphism panel (`#hero-service-preview`) fills the right side of the hero and updates dynamically to show scope highlights and a direct CTA for whichever of the 4 left-hand services is hovered or focused; on tablet/mobile (`<= 1024px`), that right panel hides cleanly so the mobile hero stays compact and above the fold.
 4. **Brand Strip**: trust/credential highlight band.
 5. **Instant Cleaning Estimate (`#calculator`)**:
    - **Desktop:** 2-column grid — left step-by-step wizard card (`STEP X OF 5` or `STEP X OF 2` for Commercial) paired with a right sticky Live Quote / Walkthrough Summary card (`.quote-summary-card`).
@@ -100,9 +100,12 @@ All active images are local files under `assets/images/` (explicitly allowlisted
 | --- | --- |
 | `assets/images/logo-transparent.png` | Header & mobile drawer primary logo |
 | `assets/images/favicon-s.png` | Browser favicon & Apple touch icon (`256×256`) |
-| `assets/images/hero-home.jpg` | Hero slide 1 & Residential Services card |
-| `assets/images/sparkle-kitchen.jpg` | Hero slide 2 & Deep / Move-In-Out Services card |
-| `assets/images/commercial-office.jpg` | Hero slide 3, Commercial Services card & Commercial banner |
+| `assets/images/hero-home.jpg` | Hero fallback photo 2 & Residential Services card |
+| `assets/images/sparkle-kitchen.jpg` | Hero default fallback/poster photo & Deep / Move-In-Out Services card |
+| `assets/images/commercial-office.jpg` | Hero fallback photo 3, Commercial Services card & Commercial banner |
+| `assets/videos/hero-floor-mop.mp4` | Hero slow-motion video clip 1 (`Hardwood Floors`, 960×540 H.264, muted, faststart) |
+| `assets/videos/hero-table-wipe.mp4` | Hero slow-motion video clip 2 (`Surface Detail`, 960×540 H.264, muted, faststart, lazy-loaded) |
+| `assets/videos/hero-glass-clean.mp4` | Hero slow-motion video clip 3 (`Glass & Bath`, 960×540 H.264, muted, faststart, lazy-loaded) |
 
 ---
 

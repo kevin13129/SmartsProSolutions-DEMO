@@ -69,9 +69,9 @@ test('unavailable browser storage never breaks initialization or fabricates conf
   assert.equal((await context.window.SmartsProBackend.submitEstimateRequest(null)).success, false);
 });
 
-test('security policy denies injection, framing, third-party connections, and form posts while allowing same-origin API requests', async () => {
+test('security policy denies injection, framing, third-party connections, and form posts while allowing same-origin API and media requests', async () => {
   const csp = headers['Content-Security-Policy'];
-  for (const directive of ["default-src 'none'", "script-src 'self'", "script-src-attr 'none'", "style-src 'self'", "style-src-attr 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-src 'none'", 'upgrade-insecure-requests']) {
+  for (const directive of ["default-src 'none'", "script-src 'self'", "script-src-attr 'none'", "style-src 'self'", "style-src-attr 'none'", "img-src 'self'", "font-src 'self'", "media-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'", "frame-src 'none'", 'upgrade-insecure-requests']) {
     assert.ok(csp.split('; ').includes(directive), directive);
   }
   assert.doesNotMatch(csp, /unsafe-|\*/);
@@ -83,7 +83,7 @@ test('security policy denies injection, framing, third-party connections, and fo
   assert.equal(headers['Referrer-Policy'], 'no-referrer');
   assert.equal(headers['Access-Control-Allow-Origin'], undefined);
   assert.match(headers['Strict-Transport-Security'], /^max-age=31536000$/);
-  assert.match(headers['Permissions-Policy'], /camera=\(\).*geolocation=\(\).*microphone=\(\).*payment=\(\)/);
+  assert.match(headers['Permissions-Policy'], /autoplay=\(self\).*camera=\(\).*geolocation=\(\).*microphone=\(\).*payment=\(\)/);
   const fallback = csp.replace("; frame-ancestors 'none'; upgrade-insecure-requests", '');
   for (const file of ['index.html', '404.html']) {
     const html = await read(file);
@@ -106,8 +106,13 @@ test('public HTML has no static personal-data forms when JS is off, no inline co
       const altMatch = img[1].match(/\balt="([^"]*)"/i);
       assert.ok(altMatch && altMatch[1].trim().length > 0, `Image missing descriptive alt text in ${file}: <img${img[1]}>`);
     }
-    for (const asset of html.matchAll(/(?:src|href)="(assets\/[^"?#]+)"/g)) {
+    for (const asset of html.matchAll(/(?:src|data-src|poster|href)="(assets\/[^"?#]+)"/g)) {
       assert.ok(publicFiles.includes(asset[1]), 'Unpublished asset: ' + asset[1]);
+    }
+    for (const video of html.matchAll(/<video\b([^>]*)>/gi)) {
+      assert.match(video[1], /\bmuted\b/i, `Hero video must be muted in ${file}`);
+      assert.match(video[1], /\bplaysinline\b/i, `Hero video must declare playsinline in ${file}`);
+      assert.match(video[1], /\bposter="assets\/images\/[a-z0-9-]+\.jpg"/i, `Hero video must include a local poster fallback in ${file}`);
     }
     assert.doesNotMatch(html, /\bsrc="(?:https?:)?\/\//i);
     const allowedExternalUrls = new Set([

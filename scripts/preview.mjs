@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { headers, output, publicFiles } from './build.mjs';
 import { defaultIntakeService, MAX_BODY_BYTES } from '../server/intake-service.mjs';
 
-const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 async function readBoundedRequest(req) {
   const chunks = [];
@@ -121,8 +121,30 @@ export function createPreviewServer({
     try {
       const file = pathname === '/' ? 'index.html' : pathname.slice(1);
       const approved = publicFiles.includes(file);
-      const data = await readFile(resolve(output, approved ? file : '404.html'));
-      res.writeHead(approved ? 200 : 404, { 'Content-Type': mime[extname(approved ? file : '404.html')] });
+      const targetFile = approved ? file : '404.html';
+      const data = await readFile(resolve(output, targetFile));
+      const contentType = mime[extname(targetFile)];
+      const rangeHeader = approved && extname(targetFile) === '.mp4' ? req.headers.range : '';
+      if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+        const [startStr, endStr] = rangeHeader.replace('bytes=', '').split('-');
+        const start = startStr ? Number.parseInt(startStr, 10) : 0;
+        const end = endStr ? Math.min(Number.parseInt(endStr, 10), data.length - 1) : data.length - 1;
+        if (!Number.isNaN(start) && !Number.isNaN(end) && start <= end && start < data.length) {
+          const chunk = data.subarray(start, end + 1);
+          res.writeHead(206, {
+            'Content-Type': contentType,
+            'Accept-Ranges': 'bytes',
+            'Content-Range': `bytes ${start}-${end}/${data.length}`,
+            'Content-Length': String(chunk.length)
+          });
+          res.end(req.method === 'HEAD' ? undefined : chunk);
+          return;
+        }
+      }
+      res.writeHead(approved ? 200 : 404, {
+        'Content-Type': contentType,
+        ...(approved && extname(targetFile) === '.mp4' ? { 'Accept-Ranges': 'bytes', 'Content-Length': String(data.length) } : {})
+      });
       res.end(req.method === 'HEAD' ? undefined : data);
     } catch {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });

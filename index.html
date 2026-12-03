@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Smarts Pro Solutions | Residential & Commercial Cleaning Shreveport LA | Instant Price Calculator</title>
@@ -245,132 +245,130 @@
     </aside>
   </div>
 
-  <!-- Hero Section (Full-Bleed Widescreen with Transitioning Backdrop & Translucent Overlay) -->
-  <section class="hero-section" aria-label="Featured Cleaning Services Showcase">
-    <!-- Full-Bleed Background Slideshow -->
-    <div class="hero-slideshow" aria-hidden="true">
-      <div class="hero-slide is-active" data-slide-index="0">
-        <img src="assets/images/hero-home.jpg" alt="Spotless Luxury Home by Smarts Pro Solutions" class="hero-slide-img" width="1376" height="768" decoding="async" fetchpriority="high">
-      </div>
-      <div class="hero-slide" data-slide-index="1">
-        <img src="assets/images/sparkle-kitchen.jpg" alt="Deep Cleaned Marble Kitchen and Fixtures" class="hero-slide-img" width="1200" height="896" loading="lazy" decoding="async" fetchpriority="low">
-      </div>
-      <div class="hero-slide" data-slide-index="2">
-        <img src="assets/images/commercial-office.jpg" alt="Executive Commercial Office Suite Cleaning" class="hero-slide-img" width="1376" height="768" loading="lazy" decoding="async" fetchpriority="low">
-      </div>
-      <!-- Semi-Translucent Multi-Layered Architectural Overlay -->
-      <div class="hero-overlay"></div>
+  <!-- Hero Section (Full-Bleed Slow-Motion Video Showcase with Fallback & One-Tap Estimate Launcher) -->
+  <section class="hero-section" id="hero" aria-label="Smarts Pro Solutions Cleaning Estimate and Video Showcase">
+    <!-- Full-Bleed Slow-Motion Video & Instant High-Res Image Fallback Stage -->
+    <div class="hero-media-backdrop">
+      <!-- Fallback Photography Layer (renders immediately and stays visible if video cannot load or reduced motion is on) -->
+      <img src="assets/images/sparkle-kitchen.jpg" alt="Sunlit marble kitchen with gleaming countertops, stainless appliances, and spotless cabinetry" class="hero-fallback-img is-active" data-hero-fallback-index="0" width="1200" height="896" decoding="async" fetchpriority="high">
+      <img src="assets/images/hero-home.jpg" alt="Bright open-concept living room and kitchen with polished hardwood floors and crisp upholstery" class="hero-fallback-img" data-hero-fallback-index="1" width="1376" height="768" loading="lazy" decoding="async" fetchpriority="low">
+      <img src="assets/images/commercial-office.jpg" alt="Spotless glass-walled commercial conference room and executive office suite with polished floors" class="hero-fallback-img" data-hero-fallback-index="2" width="1376" height="768" loading="lazy" decoding="async" fetchpriority="low">
+
+      <!-- Compressed Slow-Motion MP4 Reel (Clip 1 preloads metadata; Clips 2 & 3 lazy-load for fast mobile startup) -->
+      <video class="hero-bg-video is-active" data-video-index="0" src="assets/videos/hero-floor-mop.mp4" poster="assets/images/sparkle-kitchen.jpg" autoplay muted loop playsinline preload="metadata" aria-hidden="true"></video>
+      <video class="hero-bg-video" data-video-index="1" data-src="assets/videos/hero-table-wipe.mp4" poster="assets/images/hero-home.jpg" muted loop playsinline preload="none" aria-hidden="true"></video>
+      <video class="hero-bg-video" data-video-index="2" data-src="assets/videos/hero-glass-clean.mp4" poster="assets/images/commercial-office.jpg" muted loop playsinline preload="none" aria-hidden="true"></video>
+
+      <!-- Directional Architectural Scrim (legible text on left, luminous unobstructed video on right) -->
+      <div class="hero-video-scrim" aria-hidden="true"></div>
     </div>
 
-    <div class="container hero-widescreen-inner">
-      <div class="hero-grid">
-        <div class="hero-content">
-          <div class="hero-kicker">
-            <span>Established 2012</span>
-            <span class="hero-kicker-sep" aria-hidden="true">·</span>
-            <span>Shreveport &amp; Bossier City, LA</span>
-            <span class="hero-kicker-sep" aria-hidden="true">·</span>
-            <span>Residential &amp; Commercial</span>
+    <div class="container hero-flex-inner">
+      <div class="hero-content">
+        <h1 class="hero-title">
+          Spotless cleaning for Shreveport and Bossier.
+        </h1>
+
+        <p class="hero-subtitle">
+          Trusted home and commercial care since 2012. Get a flat-rate home estimate in under a minute or book a commercial walkthrough—no online payment required.
+        </p>
+
+        <!-- Elevated White One-Tap 4-Service Estimate Launcher -->
+        <div class="hero-launcher-card" role="region" aria-label="Start an instant cleaning estimate">
+          <p class="hero-launcher-prompt">Choose a service to start your estimate</p>
+          <div class="hero-launcher-grid">
+            <button type="button" class="hero-service-btn is-active" data-hero-service="residential" data-hero-clip="0" aria-pressed="true">
+              <span class="hero-service-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+              </span>
+              <span class="hero-service-copy">
+                <strong>Residential</strong>
+                <span>Standard &amp; deep</span>
+              </span>
+            </button>
+
+            <button type="button" class="hero-service-btn" data-hero-service="moveinout" data-hero-clip="1" aria-pressed="false">
+              <span class="hero-service-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
+              </span>
+              <span class="hero-service-copy">
+                <strong>Move-In / Out</strong>
+                <span>Empty-home reset</span>
+              </span>
+            </button>
+
+            <button type="button" class="hero-service-btn" data-hero-service="airbnb" data-hero-clip="1" aria-pressed="false">
+              <span class="hero-service-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5 12 3l9 7.5"></path><path d="M5 9.5V20h14V9.5"></path><path d="M9 20v-6h6v6"></path></svg>
+              </span>
+              <span class="hero-service-copy">
+                <strong>Airbnb / STR</strong>
+                <span>Guest-ready resets</span>
+              </span>
+            </button>
+
+            <button type="button" class="hero-service-btn" data-hero-service="commercial" data-hero-clip="2" aria-pressed="false">
+              <span class="hero-service-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 21h20"></path><path d="M5 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16"></path><path d="M16 10h3a2 2 0 0 1 2 2v9"></path><path d="M9 21v-4h3v4"></path></svg>
+              </span>
+              <span class="hero-service-copy">
+                <strong>Commercial</strong>
+                <span>Walkthrough quote</span>
+              </span>
+            </button>
           </div>
-
-          <h1 class="hero-title">
-            Clean Spaces for <span class="hero-title-accent">Happier, Brighter</span> Living.
-          </h1>
-
-          <p class="hero-subtitle">
-            Detail-focused residential and commercial cleaning in Shreveport &amp; Bossier City—from recurring home care and deep restores to offices and move turnovers.
-          </p>
 
           <div class="hero-cta-group">
-            <a href="#calculator" class="btn btn-green btn-lg">
+            <a href="#calculator" class="btn btn-green btn-lg hero-primary-cta">
               <span>Calculate Instant Quote</span>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"></polyline></svg>
             </a>
-            <a href="#services" class="btn btn-hero-glass btn-lg">Explore Services</a>
-          </div>
-
-          <div class="hero-trust-row">
-            <div class="hero-trust-item">
-              <svg class="hero-trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
-              <span>Locally Owned Since 2012</span>
-            </div>
-            <div class="hero-trust-item">
-              <svg class="hero-trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 8v4l3 3"></path></svg>
-              <span>Reliable On-Time Arrival</span>
-            </div>
-            <div class="hero-trust-item">
-              <svg class="hero-trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6.5" cy="9.5" r="2"></circle><circle cx="10" cy="5.5" r="2"></circle><circle cx="14" cy="5.5" r="2"></circle><circle cx="17.5" cy="9.5" r="2"></circle><path d="M12 11.5c-3.2 0-5.8 2.2-5.8 5.2 0 1.9 1.6 3.3 3.5 3.3.9 0 1.6-.3 2.3-.3s1.4.3 2.3.3c1.9 0 3.5-1.4 3.5-3.3 0-3-2.6-5.2-5.8-5.2z"></path></svg>
-              <span>Pet Friendly</span>
-            </div>
+            <a href="tel:3185644360" class="hero-call-link">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              <span>Call (318)&nbsp;564-4360</span>
+            </a>
           </div>
         </div>
 
-        <!-- Right: Translucent Architectural Spotlight Panel -->
-        <aside class="hero-spotlight-card" id="hero-spotlight-card" aria-label="Active Scene and Instant Quote Highlights">
-          <div class="hero-spotlight-header">
-            <span class="hero-spotlight-step" id="hero-active-step">01 / 03</span>
-            <span class="hero-kicker-sep" aria-hidden="true">·</span>
-            <span class="hero-spotlight-category" id="hero-active-category">Luxury Residential Homes</span>
-          </div>
-
-          <h2 class="hero-spotlight-title" id="hero-active-title">
-            Precision Recurring &amp; One-Time Home Care
-          </h2>
-          <p class="hero-spotlight-desc" id="hero-active-desc">
-            Meticulous detailing of living spaces, hardwood and stone floors, bedrooms, and high-touch surfaces with pet-friendly, detail-oriented care.
-          </p>
-
-          <div class="hero-spotlight-metrics">
-            <div class="hero-metric-item">
-              <span class="hero-metric-val">60 Sec</span>
-              <span class="hero-metric-label">Online Estimate</span>
-            </div>
-            <div class="hero-metric-item">
-              <span class="hero-metric-val">Flat-Rate</span>
-              <span class="hero-metric-label">Transparent Quotes</span>
-            </div>
-            <div class="hero-metric-item">
-              <span class="hero-metric-val">14+ Yrs</span>
-              <span class="hero-metric-label">Serving NW LA</span>
-            </div>
-          </div>
-
-          <a href="#calculator" class="hero-calc-teaser">
-            <span>Build Your Custom Estimate</span>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>
-          </a>
-        </aside>
+        <ul class="hero-trust-row" aria-label="Service standards">
+          <li class="hero-trust-item">
+            <svg class="hero-trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span>Locally owned since 2012</span>
+          </li>
+          <li class="hero-trust-item">
+            <svg class="hero-trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span>Pet-friendly care</span>
+          </li>
+          <li class="hero-trust-item">
+            <svg class="hero-trust-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span>No online payment</span>
+          </li>
+        </ul>
       </div>
 
-      <!-- Bottom Widescreen Slide Navigation Bar -->
-      <div class="hero-slide-Footer">
-        <div class="hero-slide-tabs" role="tablist" aria-label="Hero Background Scenes">
-          <button type="button" class="hero-slide-tab is-active" data-slide-target="0" role="tab" aria-selected="true">
-            <span class="hero-tab-num">01</span>
-            <span class="hero-tab-label">Residential Care</span>
-            <span class="hero-tab-progress" aria-hidden="true"></span>
-          </button>
-          <button type="button" class="hero-slide-tab" data-slide-target="1" role="tab" aria-selected="false">
-            <span class="hero-tab-num">02</span>
-            <span class="hero-tab-label">Deep Restoration</span>
-            <span class="hero-tab-progress" aria-hidden="true"></span>
-          </button>
-          <button type="button" class="hero-slide-tab" data-slide-target="2" role="tab" aria-selected="false">
-            <span class="hero-tab-num">03</span>
-            <span class="hero-tab-label">Commercial Suites</span>
-            <span class="hero-tab-progress" aria-hidden="true"></span>
-          </button>
-        </div>
-
-        <div class="hero-slide-arrows">
-          <button type="button" class="hero-arrow-btn" id="hero-slide-prev" aria-label="Previous Scene">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
-          </button>
-          <button type="button" class="hero-arrow-btn" id="hero-slide-next" aria-label="Next Scene">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-          </button>
-        </div>
-      </div>
+      <!-- Desktop-Only Glossy Transparent Service Preview Panel (synced with left service tiles) -->
+      <aside class="hero-service-preview" id="hero-service-preview" aria-label="Selected cleaning service details">
+        <span class="hero-preview-pill" id="hero-preview-tag">Residential cleaning</span>
+        <h2 class="hero-preview-title" id="hero-preview-title">Whole-Home Residential Care</h2>
+        <p class="hero-preview-desc" id="hero-preview-desc">Standard recurring maintenance or intensive deep cleaning tailored to your home's layout.</p>
+        <ul class="hero-preview-list" id="hero-preview-list">
+          <li class="hero-preview-item">
+            <svg class="hero-preview-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span id="hero-preview-bullet-1">Kitchens, baths, bedrooms, living rooms &amp; floors</span>
+          </li>
+          <li class="hero-preview-item">
+            <svg class="hero-preview-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span id="hero-preview-bullet-2">Weekly, bi-weekly, monthly, or one-time visits</span>
+          </li>
+          <li class="hero-preview-item">
+            <svg class="hero-preview-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span id="hero-preview-bullet-3">Flat-rate online estimate — 50% deposit in person</span>
+          </li>
+        </ul>
+        <a href="#calculator" class="hero-preview-cta" id="hero-preview-cta" data-preview-service="residential">
+          <span id="hero-preview-cta-text">Start Residential Estimate</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        </a>
+      </aside>
     </div>
   </section>
 

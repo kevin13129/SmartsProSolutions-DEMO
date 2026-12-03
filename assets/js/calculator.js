@@ -1769,6 +1769,10 @@
       selectServiceCategory('airbnb');
       state.wizardStep = 2;
       updateUI();
+    } else if (serviceKey === 'residential') {
+      selectServiceCategory('residential');
+      state.wizardStep = 2;
+      updateUI();
     } else if (serviceKey === 'deep' || serviceKey === 'standard') {
       selectServiceCategory('residential');
       state.scopeMode = 'full';
