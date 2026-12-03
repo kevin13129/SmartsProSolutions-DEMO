@@ -3,8 +3,7 @@
    Clean Spaces. Happier & Healthier Lives.
    ========================================================================== */
 
-/* --- Self-hosted Fonts & Resets --- */
-@import url('./fonts.css');
+/* --- Self-hosted Fonts loaded via <link> in index.html to avoid @import waterfall --- */
 
 :root {
   /* Brand Color Palette (Derived from Logo & Business Card) */
@@ -3817,83 +3816,6 @@ button, input, select, textarea {
 }
 
 /* ==========================================================================
-   TESTIMONIALS SECTION
-   ========================================================================== */
-.testimonials-section {
-  padding: 5rem 0;
-  background: #FFFFFF;
-}
-
-.reviews-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2rem;
-}
-
-.review-card {
-  background: var(--bg-ice);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-xl);
-  padding: 2rem;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  box-shadow: var(--shadow-sm);
-  transition: all var(--transition-fast);
-}
-
-.review-card:hover {
-  transform: translateY(-3px);
-  box-shadow: var(--shadow-md);
-  border-color: #CBD5E1;
-}
-
-.review-stars-row {
-  display: flex;
-  gap: 0.25rem;
-  color: #F59E0B;
-  margin-bottom: 1rem;
-}
-
-.review-text {
-  font-size: 0.92rem;
-  color: var(--text-main);
-  line-height: 1.6;
-  margin-bottom: 1.5rem;
-  font-style: italic;
-}
-
-.reviewer-meta {
-  display: flex;
-  align-items: center;
-  gap: 0.85rem;
-}
-
-.reviewer-avatar-circle {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--blue-primary) 0%, var(--cyan-accent) 100%);
-  color: #FFFFFF;
-  font-weight: 800;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.95rem;
-}
-
-.reviewer-info h4 {
-  font-size: 0.95rem;
-  font-weight: 800;
-  color: var(--navy-primary);
-}
-
-.reviewer-info span {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-}
-
-/* ==========================================================================
    SERVICE AREA BANNER
    ========================================================================== */
 .service-area-section {
@@ -4510,7 +4432,6 @@ button, input, select, textarea {
   .commercial-banner-section,
   .checklist-section,
   .why-us-section,
-  .testimonials-section,
   .service-area-section,
   .contact-section,
   .site-footer,

@@ -14,7 +14,8 @@
   <link rel="shortcut icon" type="image/png" href="assets/images/favicon-s.png">
   <link rel="apple-touch-icon" href="assets/images/favicon-s.png">
   
-  <!-- CSS Stylesheet -->
+  <!-- CSS Stylesheets (fonts.css linked directly to avoid @import waterfall on mobile) -->
+  <link rel="stylesheet" href="assets/css/fonts.css">
   <link rel="stylesheet" href="assets/css/styles.css">
   <link rel="stylesheet" href="assets/css/security.css">
 </head>
@@ -51,7 +52,7 @@
   <header class="site-header">
     <div class="container nav-container">
       <a href="#" class="brand-logo-wrap" aria-label="Smarts Pro Solutions Home">
-        <img src="assets/images/logo-transparent.png" alt="Smarts Pro Solutions Logo" class="brand-logo-img">
+        <img src="assets/images/logo-transparent.png" alt="Smarts Pro Solutions Logo" class="brand-logo-img" width="380" height="269" decoding="async" fetchpriority="high">
       </a>
 
       <nav aria-label="Primary Navigation">
@@ -101,7 +102,7 @@
     <aside class="mobile-drawer" id="mobile-drawer" aria-label="Site Navigation and Dispatch Info">
       <div class="mobile-drawer-header">
         <a href="#" class="drawer-brand-wrap" id="drawer-brand-link">
-          <img src="assets/images/logo-transparent.png" alt="Smarts Pro Solutions" class="drawer-logo-img">
+          <img src="assets/images/logo-transparent.png" alt="Smarts Pro Solutions" class="drawer-logo-img" width="380" height="269" loading="lazy" decoding="async">
         </a>
         <button type="button" class="drawer-close-btn" id="mobile-drawer-close" aria-label="Close Navigation Menu">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -249,13 +250,13 @@
     <!-- Full-Bleed Background Slideshow -->
     <div class="hero-slideshow" aria-hidden="true">
       <div class="hero-slide is-active" data-slide-index="0">
-        <img src="assets/images/hero-home.jpg" alt="Spotless Luxury Home by Smarts Pro Solutions" class="hero-slide-img">
+        <img src="assets/images/hero-home.jpg" alt="Spotless Luxury Home by Smarts Pro Solutions" class="hero-slide-img" width="1376" height="768" decoding="async" fetchpriority="high">
       </div>
       <div class="hero-slide" data-slide-index="1">
-        <img src="assets/images/sparkle-kitchen.jpg" alt="Deep Cleaned Marble Kitchen and Fixtures" class="hero-slide-img">
+        <img src="assets/images/sparkle-kitchen.jpg" alt="Deep Cleaned Marble Kitchen and Fixtures" class="hero-slide-img" width="1200" height="896" loading="lazy" decoding="async" fetchpriority="low">
       </div>
       <div class="hero-slide" data-slide-index="2">
-        <img src="assets/images/commercial-office.jpg" alt="Executive Commercial Office Suite Cleaning" class="hero-slide-img">
+        <img src="assets/images/commercial-office.jpg" alt="Executive Commercial Office Suite Cleaning" class="hero-slide-img" width="1376" height="768" loading="lazy" decoding="async" fetchpriority="low">
       </div>
       <!-- Semi-Translucent Multi-Layered Architectural Overlay -->
       <div class="hero-overlay"></div>
@@ -1502,7 +1503,7 @@
         <article class="service-feature-card cap-geo-panel cap-panel-primary" data-category="residential">
           <div class="cap-panel-overview">
             <div class="cap-panel-media">
-              <img src="assets/images/hero-home.jpg" alt="Residential Home Cleaning by Smarts Pro Solutions">
+              <img src="assets/images/hero-home.jpg" alt="Residential Home Cleaning by Smarts Pro Solutions" width="1376" height="768" loading="lazy" decoding="async">
               <div class="cap-panel-scrim"></div>
               <span class="cap-geo-badge">01 // RESIDENTIAL</span>
             </div>
@@ -1589,7 +1590,7 @@
         <article class="service-feature-card cap-geo-panel cap-panel-secondary-top" data-category="commercial">
           <div class="cap-panel-overview">
             <div class="cap-panel-media">
-              <img src="assets/images/commercial-office.jpg" alt="Commercial Office Janitorial Cleaning">
+              <img src="assets/images/commercial-office.jpg" alt="Commercial Office Janitorial Cleaning" width="1376" height="768" loading="lazy" decoding="async">
               <div class="cap-panel-scrim"></div>
               <span class="cap-geo-badge">02 // COMMERCIAL</span>
             </div>
@@ -1676,7 +1677,7 @@
         <article class="service-feature-card cap-geo-panel cap-panel-secondary-bottom" data-category="specialty">
           <div class="cap-panel-overview">
             <div class="cap-panel-media">
-              <img src="assets/images/sparkle-kitchen.jpg" alt="Deep Restoration and Move In Out Cleaning">
+              <img src="assets/images/sparkle-kitchen.jpg" alt="Deep Restoration and Move In Out Cleaning" width="1200" height="896" loading="lazy" decoding="async">
               <div class="cap-panel-scrim"></div>
               <span class="cap-geo-badge">03 // RESTORATIVE</span>
             </div>
@@ -1819,7 +1820,7 @@
 
       <div class="commercial-visual-box">
         <div class="commercial-img-card">
-          <img src="assets/images/commercial-office.jpg" alt="Commercial Cleaning Facility in Shreveport">
+          <img src="assets/images/commercial-office.jpg" alt="Commercial Cleaning Facility in Shreveport" width="1376" height="768" loading="lazy" decoding="async">
         </div>
       </div>
     </div>
@@ -2354,10 +2355,10 @@
     </div>
   </div>
 
-  <!-- JavaScript Modules -->
-  <script src="assets/js/api.js"></script>
-  <script src="assets/js/calculator.js"></script>
-  <script src="assets/js/booking-modal.js"></script>
-  <script src="assets/js/main.js"></script>
+  <!-- JavaScript Modules (deferred to avoid blocking initial mobile render while keeping strict order) -->
+  <script src="assets/js/api.js" defer></script>
+  <script src="assets/js/calculator.js" defer></script>
+  <script src="assets/js/booking-modal.js" defer></script>
+  <script src="assets/js/main.js" defer></script>
 </body>
 </html>

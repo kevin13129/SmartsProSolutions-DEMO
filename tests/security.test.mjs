@@ -100,7 +100,7 @@ test('public HTML has no static personal-data forms when JS is off, no inline co
     assert.doesNotMatch(html, /leads-modal|leads-table|link-open-leads|success-ref-code|book-name/);
     for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
       assert.equal(script[2].trim(), '');
-      assert.match(script[1], /^ src="assets\/js\/[a-z-]+\.js"$/);
+      assert.match(script[1], /^ src="assets\/js\/[a-z-]+\.js"(?: defer)?$/);
     }
     for (const img of html.matchAll(/<img\b([^>]*)>/gi)) {
       const altMatch = img[1].match(/\balt="([^"]*)"/i);

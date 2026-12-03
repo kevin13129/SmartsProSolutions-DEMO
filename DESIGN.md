@@ -103,13 +103,12 @@ All active images are local files under `assets/images/` (explicitly allowlisted
 | `assets/images/hero-home.jpg` | Hero slide 1 & Residential Services card |
 | `assets/images/sparkle-kitchen.jpg` | Hero slide 2 & Deep / Move-In-Out Services card |
 | `assets/images/commercial-office.jpg` | Hero slide 3, Commercial Services card & Commercial banner |
-| `assets/images/business-card-full.png`, `services-card.png`, `logo-brand.png`, `logo-card.png`, `logo-mark.png` | Client brand reference / card assets currently allowlisted in `assets/images/` |
 
 ---
 
-## 7. Design & Content Items Needing Client Confirmation
+## 7. Design & Content Roadmap (Owner Decisions Recorded)
 
-- **Photography authenticity (needs client confirmation):** Confirm whether the client wants to keep the current polished residential/kitchen/commercial photos or replace them with real Shreveport/Bossier team and before/after job photos.
-- **Unused assets & CSS cleanup (needs client confirmation):** `business-card-full.png`, `services-card.png`, `logo-brand.png`, `logo-card.png`, and `logo-mark.png` are copied into `dist/` but not rendered in `index.html`; `assets/css/security.css` also retains unused `.construction-screen` CSS rules. Confirm if any should be removed in a separate cleanup pass.
-- **Social share / SEO visuals (needs client confirmation):** There is currently no OpenGraph (`og:image`, `og:title`, `og:description`), Twitter Card, or `LocalBusiness` JSON-LD metadata. Confirm preferred share preview image and business address/hours format before adding them in a separate SEO pass.
-- **Footer credit link (needs client confirmation):** Confirm whether the footer `"Made by https://builtforbusiness.net/"` credit link should remain on the production site.
+- **Photography & aesthetic pass (planned):** Owner plans selective visual/aesthetic updates; keep current optimized images until replacement photos are supplied.
+- **Unused assets & dead CSS cleanup (completed 2026-12-02):** Removed 5 unused reference PNGs (`business-card-full.png`, `services-card.png`, `logo-brand.png`, `logo-card.png`, `logo-mark.png`), removed dead `.construction-screen` and `.testimonials-section` CSS rules, compressed all 5 active images for fast mobile cellular loading, eliminated the CSS `@import` font waterfall, and added lazy-loading + static asset caching.
+- **Local SEO & social share previews (planned next):** Expand Shreveport/Bossier City local SEO (`LocalBusiness` / `CleaningService` JSON-LD, OpenGraph & Twitter share cards, and service-area metadata) in a dedicated pass.
+- **Footer credit link (confirmed keep):** Retain `"Made by https://builtforbusiness.net/"` in the production footer.
