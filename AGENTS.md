@@ -8,6 +8,8 @@ Read these documents before editing so you work from the current state of the si
 2. **[docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md)** — Read before changing application behavior, `/api/*` endpoints, pricing/scheduling logic, deployment settings, dependencies, or customer-data flows.
 3. **[LAUNCH.md](LAUNCH.md)** — Use before handoff or deployment to run supported checks and verify what is locally tested vs. live-verified.
 
+For visual design work, use the [frontend design skill](.agents/skills/frontend-design/SKILL.md) with this site's approved brief in [DESIGN.md](DESIGN.md). Compare the same view on mobile and desktop before and after a change. [Skill source and version](https://github.com/anthropics/skills/tree/6e83444ffacecd38b93d1be8381967de84a427f6/skills/frontend-design).
+
 Check `git status --short` before editing (when working inside a Git clone); preserve existing work and do not assume that an implementation described in documentation has been committed or deployed.
 
 ### Current architecture (as implemented in code)
