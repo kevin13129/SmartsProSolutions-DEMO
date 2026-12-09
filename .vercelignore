@@ -6,7 +6,6 @@ node_modules
 dist
 public
 docs
-tests
 .security-preview
 test-results
 coverage
