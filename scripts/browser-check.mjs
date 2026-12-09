@@ -275,7 +275,16 @@ try {
   assert.equal(await evaluate('document.getElementById("modal-sticky-total").textContent'), '$329.99');
   assert.equal(await evaluate('document.getElementById("modal-sticky-cta").textContent'), 'Continue to Contact');
 
-  // Verify vertical wheel Next Day nudge advances selected date and syncs sticky footer & banner
+  // Verify red 24-hour edit cutoff policy notices appear in the final checkout walkthrough and update when stepping dates
+  assert.equal(await evaluate('document.getElementById("calendar-edit-cutoff-notice").classList.contains("is-hidden")'), false);
+  assert.equal(await evaluate('document.getElementById("intake-cutoff-policy-note").classList.contains("is-hidden")'), false);
+  assert.equal(await evaluate('getComputedStyle(document.getElementById("calendar-edit-cutoff-notice")).color'), 'rgb(153, 27, 27)');
+  assert.equal(await evaluate('getComputedStyle(document.getElementById("intake-cutoff-policy-note")).color'), 'rgb(185, 28, 28)');
+  const initialCutoffText = await evaluate('document.getElementById("calendar-edit-cutoff-notice").textContent');
+  assert.match(initialCutoffText, /24-Hour Edit Policy/i);
+  assert.match(initialCutoffText, /no longer be able to edit details online/i);
+
+  // Verify vertical wheel Next Day nudge advances selected date and syncs sticky footer, banner & 24-hr cutoff notice
   const initialWheelDate = await evaluate('document.querySelector("#calendar-date-grid .calendar-wheel-item.active")?.getAttribute("data-cal-date")');
   const nextWheelBtnDisabled = await evaluate('document.getElementById("btn-wheel-next").disabled');
   if (!nextWheelBtnDisabled) {
@@ -284,6 +293,8 @@ try {
     const steppedWheelDate = await evaluate('document.querySelector("#calendar-date-grid .calendar-wheel-item.active")?.getAttribute("data-cal-date")');
     assert.notEqual(steppedWheelDate, initialWheelDate);
     assert.ok((await evaluate('document.getElementById("modal-sticky-slot").textContent')).includes('·'));
+    const steppedCutoffText = await evaluate('document.getElementById("calendar-edit-cutoff-notice").textContent');
+    assert.notEqual(steppedCutoffText, initialCutoffText);
   }
 
   // Verify live green validation checkmarks on First Name, Last Name, Phone, Email and sticky CTA transition

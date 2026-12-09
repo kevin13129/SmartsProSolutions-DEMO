@@ -3081,6 +3081,208 @@ test('18. Finish-Early 30-minute heads-up buffer (10:24 AM -> 11:00 AM unlock & 
   assert.equal(wedAfterBook.slots.find(s => s.slotId === '11:00-14:00').status, 'BOOKED');
 });
 
+test('19. Direct Google Calendar links, cached-browser 24-hr edit cutoff & single-day vs. cancel-entire-series Finish-Early isolation', async () => {
+  const sentEmails = [];
+  const calendarActions = [];
+  // Start Monday 2026-11-09 at 9:00 AM CST (15:00Z)
+  let activeNow = new Date('2026-11-09T15:00:00Z');
+  const service = createIntakeService({
+    nowFn: () => activeNow,
+    includeBaselineSchedule: false,
+    finishEarlySecret: 'test-finish-early-secret-google-cal-and-series-32chars',
+    mailTransport: async (payload) => {
+      sentEmails.push(payload);
+      return { delivered: true, provider: 'test-double' };
+    },
+    calendarActionTransport: async (payload) => {
+      calendarActions.push(payload);
+      return { delivered: true, provider: 'test-double' };
+    }
+  });
+
+  // 1. Book a recurring WEEKLY appointment on Thu 2026-11-12 08:00-11:00
+  const baseBody = {
+    customer: { firstName: 'Taylor', lastName: 'Morgan', phone: '(318) 555-0188', email: 'taylor.morgan@example.com', notes: '' },
+    appointment: { preferredDate: '2026-11-12', preferredWindow: '08:00-11:00' },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      sqft: 1800,
+      additionalInfo: { hasPets: 'no', lastCleaned: '1-3 Months ago', occupancy: 'Occupied, we live there', condition: 'Average, normal use' },
+      frequency: 'weekly',
+      addons: { fridge: 0, fridgeDouble: 0, oven: 0, windows: 0, pets: 0 }
+    },
+    companyWebsite: ''
+  };
+
+  const booked = await service.processEstimateRequest({
+    rawBody: JSON.stringify(baseBody),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.1'
+  });
+  assert.equal(booked.status, 200);
+  const updateToken = booked.body.updateToken;
+  const refCode = booked.body.referenceCode;
+  assert.ok(updateToken, 'Confirmed booking must return signed updateToken');
+
+  // 2. Verify BOTH owner and customer automated dispatch emails include direct Google Calendar links
+  const dispatched = sentEmails[sentEmails.length - 1];
+  assert.equal(dispatched.ownerCalendarUrl, 'https://calendar.google.com/calendar/r/day/2026/11/12');
+  assert.ok(dispatched.htmlBody.includes('https://calendar.google.com/calendar/r/day/2026/11/12'), 'Owner HTML email must include direct Google Calendar day link');
+  assert.ok(dispatched.textBody.includes('https://calendar.google.com/calendar/r/day/2026/11/12'), 'Owner plain-text email must include direct Google Calendar day link');
+
+  assert.ok(dispatched.customerCalendarUrl.startsWith('https://calendar.google.com/calendar/render?action=TEMPLATE&'), 'Customer Google Calendar URL must use Google Calendar template link');
+  assert.ok(dispatched.customerCalendarUrl.includes('ctz=America%2FChicago'), 'Customer Google Calendar URL must pin America/Chicago timezone');
+  assert.ok(dispatched.customerCalendarUrl.includes('recur=RRULE%3AFREQ%3DWEEKLY'), 'Recurring weekly booking must include RRULE in customer Google Calendar link');
+  assert.ok(dispatched.customerCalendarUrl.includes(encodeURIComponent(refCode)), 'Customer Google Calendar URL must include Reference ID');
+  assert.ok(dispatched.customerConfirmation.htmlBody.includes('https://calendar.google.com/calendar/render?action=TEMPLATE'), 'Customer HTML email must include Open in Google Calendar button');
+  assert.ok(dispatched.customerConfirmation.textBody.includes(dispatched.customerCalendarUrl), 'Customer text email must include direct Google Calendar link');
+  assert.equal(dispatched.customerCalendarUrl.includes('finish-early'), false, 'Customer Google Calendar link must never leak finish-early URL');
+  assert.equal(dispatched.customerConfirmation.htmlBody.includes('/api/finish-early'), false, 'Customer HTML email must never leak finish-early URL');
+  assert.equal(dispatched.customerConfirmation.textBody.includes('/api/finish-early'), false, 'Customer text email must never leak finish-early URL');
+
+  // 3. Verify cached-browser 24-hour edit cutoff & anti-trickery rules:
+  //    (a) Even BEFORE 24h cutoff, changing appointment date/window with cached updateToken is blocked
+  const movedTimeAttempt = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...baseBody,
+      appointment: { preferredDate: '2026-11-13', preferredWindow: '11:00-14:00' },
+      updateToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.1'
+  });
+  assert.equal(movedTimeAttempt.status, 400);
+  assert.equal(movedTimeAttempt.body.code, 'APPOINTMENT_TIME_LOCKED');
+
+  //    (b) Advance clock to Wed 2026-11-11 9:00 AM CST (23 hours before Thu 8:00 AM appointment)
+  //        A customer returning to a cached browser tab and submitting their saved updateToken MUST be rejected!
+  activeNow = new Date('2026-11-11T15:00:00Z');
+  const lateCachedEdit = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...baseBody,
+      quote: { ...baseBody.quote, addons: { ...baseBody.quote.addons, oven: 1 } },
+      updateToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.1'
+  });
+  assert.equal(lateCachedEdit.status, 400);
+  assert.equal(lateCachedEdit.body.code, 'EDIT_WINDOW_CLOSED_24H');
+
+  //    (c) Attempting to bypass the lock by stripping updateToken and re-submitting for the same slot is blocked (409)
+  const unverifiedOverwrite = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...baseBody,
+      quote: { ...baseBody.quote, addons: { ...baseBody.quote.addons, oven: 1 } }
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.2'
+  });
+  assert.equal(unverifiedOverwrite.status, 409);
+  assert.equal(unverifiedOverwrite.body.code, 'SLOT_ALREADY_BOOKED');
+
+  // 4. Verify Finish-Early page renders single-day clear button, separate Cancel Entire Series button, and Google Calendar link
+  const finishEarlyToken = new URL(dispatched.finishEarlyUrl).searchParams.get('token');
+  const fePage = service.renderFinishEarlyPage(finishEarlyToken);
+  assert.equal(fePage.status, 200);
+  const feHtml = fePage.html;
+  assert.ok(feHtml.includes('id="btn-finish-release-all"'), 'Must render single-day Clear Slot Only button');
+  assert.ok(feHtml.includes('id="btn-finish-cancel-series"'), 'Must render separate Cancel Entire Series button');
+  assert.ok(feHtml.includes('data-finish-mode="cancel_series"'), 'Cancel Entire Series button must specify cancel_series mode');
+  assert.ok(feHtml.includes('https://calendar.google.com/calendar/r/day/2026/11/12'), 'Finish-Early page must include direct Google Calendar link for that exact date');
+  assert.equal(/\son[a-z]+\s*=/i.test(feHtml), false, 'Finish-Early page must have zero inline event handlers');
+  assert.equal(/\sstyle\s*=/i.test(feHtml), false, 'Finish-Early page must have zero inline style attributes');
+
+  // 5. Verify single-day Finish Early (Thu 2026-11-12 at 9:24 AM CST) shortens ONLY 2026-11-12;
+  //    next week's Thu 2026-11-19 remains full-length BOOKED!
+  activeNow = new Date('2026-11-12T15:24:00Z');
+  const availBeforeFe = service.getCalendarAvailability();
+  assert.equal(availBeforeFe.availableDates.find(d => d.date === '2026-11-19').slots.find(s => s.slotId === '08:00-11:00').status, 'BOOKED');
+
+  const singleDayFe = await service.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token: finishEarlyToken, mode: 'now' }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.3'
+  });
+  assert.equal(singleDayFe.status, 200);
+  assert.equal(singleDayFe.body.cancelSeries, false);
+  assert.equal(singleDayFe.body.releaseAll, false);
+  assert.equal(calendarActions[calendarActions.length - 1].cancelSeries, false);
+  assert.equal(calendarActions[calendarActions.length - 1].releaseAll, false);
+
+  const availAfterSingleFe = service.getCalendarAvailability();
+  const nextWeekAfterFe = availAfterSingleFe.availableDates.find(d => d.date === '2026-11-19');
+  assert.equal(nextWeekAfterFe.slots.find(s => s.slotId === '08:00-11:00').status, 'BOOKED', 'Next week recurring slot must remain BOOKED after single-day Finish Early');
+  assert.equal(nextWeekAfterFe.slots.find(s => s.slotId === '10:00-13:00'), undefined, 'Next week must NOT inherit today early-finish dynamic slot');
+
+  // 6. Verify "Clear This Day's Slot Only" (mode: 'release_all') frees ONLY 2026-11-12 (cancelSeries: false)
+  //    while leaving next week (2026-11-19) AND future weeks (2026-11-26) intact as BOOKED!
+  activeNow = new Date('2026-11-11T15:00:00Z'); // Back to day before so 08:00-11:00 on 2026-11-12 would show AVAILABLE if cleared
+  const clearOneDay = await service.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token: finishEarlyToken, mode: 'release_all' }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.4'
+  });
+  assert.equal(clearOneDay.status, 200);
+  assert.equal(clearOneDay.body.releaseAll, true);
+  assert.equal(clearOneDay.body.cancelSeries, false);
+  assert.equal(calendarActions[calendarActions.length - 1].releaseAll, true);
+  assert.equal(calendarActions[calendarActions.length - 1].cancelSeries, false);
+
+  const availAfterSingleClear = service.getCalendarAvailability();
+  assert.equal(
+    availAfterSingleClear.availableDates.find(d => d.date === '2026-11-12').slots.find(s => s.slotId === '08:00-11:00').status,
+    'AVAILABLE',
+    'Cleared date (2026-11-12) must become AVAILABLE'
+  );
+  assert.equal(
+    availAfterSingleClear.availableDates.find(d => d.date === '2026-11-19').slots.find(s => s.slotId === '08:00-11:00').status,
+    'BOOKED',
+    'Next week (2026-11-19) must remain BOOKED after single-day clear'
+  );
+  assert.equal(
+    availAfterSingleClear.availableDates.find(d => d.date === '2026-12-03').slots.find(s => s.slotId === '08:00-11:00').status,
+    'BOOKED',
+    'Future recurring date (2026-12-03) must remain BOOKED after single-day clear'
+  );
+
+  // 7. Verify explicit "Cancel Entire Series (All Future Dates)" (mode: 'cancel_series') cancels the whole series!
+  const cancelEntireSeries = await service.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token: finishEarlyToken, mode: 'cancel_series' }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.30.0.5'
+  });
+  assert.equal(cancelEntireSeries.status, 200);
+  assert.equal(cancelEntireSeries.body.code, 'SERIES_CANCELED');
+  assert.equal(cancelEntireSeries.body.releaseAll, true);
+  assert.equal(cancelEntireSeries.body.cancelSeries, true);
+  assert.equal(calendarActions[calendarActions.length - 1].cancelSeries, true);
+  assert.equal(calendarActions[calendarActions.length - 1].releaseAll, true);
+
+  const availAfterCancelSeries = service.getCalendarAvailability();
+  assert.equal(
+    availAfterCancelSeries.availableDates.find(d => d.date === '2026-11-12').slots.find(s => s.slotId === '08:00-11:00').status,
+    'AVAILABLE'
+  );
+  assert.equal(
+    availAfterCancelSeries.availableDates.find(d => d.date === '2026-11-19').slots.find(s => s.slotId === '08:00-11:00').status,
+    'AVAILABLE',
+    'Next week must become AVAILABLE after Cancel Entire Series'
+  );
+  assert.equal(
+    availAfterCancelSeries.availableDates.find(d => d.date === '2026-12-03').slots.find(s => s.slotId === '08:00-11:00').status,
+    'AVAILABLE',
+    'Future recurring weeks must become AVAILABLE after Cancel Entire Series'
+  );
+});
+
+
 
 
 

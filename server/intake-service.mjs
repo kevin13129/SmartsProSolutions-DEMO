@@ -2139,9 +2139,81 @@ function computeBookingChangeItems(prevSnap, validatedRecord) {
 }
 
 /**
+ * Builds direct Google Calendar links for both the owner (jumps straight to the appointment date
+ * on their synced Google Calendar) and the customer (pre-filled Google Calendar event template
+ * with zero owner-only Finish-Early links or sensitive tokens).
+ */
+export function buildGoogleCalendarLinks(
+  validatedRecord,
+  referenceCode,
+  { serviceLabel = 'Cleaning Service', recurrence = { rrule: '' }, isOvernight = false } = {}
+) {
+  const { appointment, quote, calculation } = validatedRecord;
+  const isoParts = String(appointment.preferredDate || '').split('-').map(Number);
+  const year = isoParts[0] || 2026;
+  const month = isoParts[1] || 1;
+  const day = isoParts[2] || 1;
+
+  // Owner link: opens Google Calendar directly to that exact date (where Apps Script syncs the booking)
+  const ownerCalendarUrl = `https://calendar.google.com/calendar/r/day/${year}/${month}/${day}`;
+
+  // Customer link: opens Google Calendar with the appointment pre-filled and ready to save in 1 click
+  const dateCompact = appointment.preferredDate.replace(/-/g, '');
+  const endDayOffset =
+    Number.isInteger(appointment.endDayOffset) && appointment.endDayOffset > 0
+      ? appointment.endDayOffset
+      : (appointment.endMinutes || 0) >= 1440
+        ? Math.floor(appointment.endMinutes / 1440)
+        : 0;
+  const endDateCompact =
+    endDayOffset > 0
+      ? addDaysToIsoDate(appointment.preferredDate, endDayOffset).replace(/-/g, '')
+      : dateCompact;
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const startStr = `${dateCompact}T${pad2(appointment.windowSpec.startHour)}${pad2(appointment.windowSpec.startMinute)}00`;
+  const endHour = Number.isInteger(appointment.scheduledEndHour)
+    ? appointment.scheduledEndHour % 24
+    : appointment.windowSpec.endHour % 24;
+  const endMinute = Number.isInteger(appointment.scheduledEndMinute)
+    ? appointment.scheduledEndMinute
+    : appointment.windowSpec.endMinute;
+  const endStr = `${endDateCompact}T${pad2(endHour)}${pad2(endMinute)}00`;
+
+  const isCommercial = quote.serviceCategory === 'commercial';
+  const totalSummary = isCommercial
+    ? 'Custom Quote at Walkthrough (50% deposit required in person)'
+    : `$${Number(calculation.grandTotal || 0).toFixed(2)} (50% deposit required in person)`;
+
+  const customerDetails = [
+    `Reference ID: ${referenceCode}`,
+    `Service: ${serviceLabel}`,
+    `Time Block: ${appointment.preferredWindowLabel}`,
+    `Estimate: ${totalSummary}`,
+    `Window Policy: ${FLEXIBLE_WINDOW_POLICY_TEXT}`,
+    `24-Hour Edit Policy: Online changes lock 24 hours before arrival.`,
+    `Questions or rescheduling? Call (318) 564-4360 or email smartsprosolutions@gmail.com.`
+  ].join('\n');
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: `${isOvernight ? '[TENTATIVE OVERNIGHT] ' : ''}Smarts Pro Cleaning — ${serviceLabel} (${referenceCode})`,
+    dates: `${startStr}/${endStr}`,
+    ctz: BUSINESS_TIMEZONE,
+    location: 'Shreveport & Bossier City, LA',
+    details: customerDetails
+  });
+  if (recurrence && recurrence.rrule && !isOvernight) {
+    params.set('recur', `RRULE:${recurrence.rrule}`);
+  }
+
+  const customerCalendarUrl = `https://calendar.google.com/calendar/render?${params.toString()}`;
+  return { ownerCalendarUrl, customerCalendarUrl };
+}
+
+/**
  * Builds the automated owner notification email (highlighting UPDATED in green with an ordered diff list and Reference ID in blue),
  * the separate customer confirmation/updated receipt email (with zero owner-only Finish-Early links),
- * and the .ics calendar invite.
+ * direct Google Calendar links for both owner and customer, and the .ics calendar invite.
  */
 export function buildAutomatedEmailContent(
   validatedRecord,
@@ -2173,6 +2245,11 @@ export function buildAutomatedEmailContent(
       : '$0.00 (Weekly / Anchor Base Rate)';
   const isOvernight = Boolean(quote.frequency === 'overnight' || appointment.isOvernight);
   const recurrence = appointment.recurrence || getRecurrenceForFrequency(quote.frequency);
+  const { ownerCalendarUrl, customerCalendarUrl } = buildGoogleCalendarLinks(
+    validatedRecord,
+    referenceCode,
+    { serviceLabel, recurrence, isOvernight }
+  );
 
   const extraLivingPart =
     quote.extraLivingRooms > 0
@@ -2262,6 +2339,7 @@ export function buildAutomatedEmailContent(
     `Window Policy:     ${FLEXIBLE_WINDOW_POLICY_TEXT}`,
     `Recurrence:        ${recurrence.label}`,
     `Business Zone:     ${BUSINESS_TIMEZONE}`,
+    `Google Calendar:   ${ownerCalendarUrl}`,
     ``,
     `3. SERVER-VERIFIED ESTIMATE BREAKDOWN`,
     `-------------------------------------`,
@@ -2390,6 +2468,9 @@ export function buildAutomatedEmailContent(
           <div style="margin-top: 4px;"><strong>Time Block:</strong> ${escapeHtml(appointment.preferredWindowLabel)}</div>
           <div style="margin-top: 4px;"><strong>Recurrence:</strong> ${escapeHtml(recurrence.label)}</div>
           <div style="margin-top: 6px; font-size: 12px; color: #475569;"><strong>Flexible Window Policy:</strong> ${escapeHtml(FLEXIBLE_WINDOW_POLICY_TEXT)}</div>
+          <div style="margin-top: 12px;">
+            <a href="${escapeHtml(ownerCalendarUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #0066CC; color: #FFFFFF; text-decoration: none; font-weight: 700; font-size: 13px; padding: 9px 16px; border-radius: 7px;">Open in Google Calendar &rarr;</a>
+          </div>
         </div>
 
         <h3 style="margin: 0 0 12px; font-size: 15px; color: #0066CC; text-transform: uppercase;">3. ${isUpdated ? '<span style="color: #16A34A;">Updated</span> Estimate Summary (Server-Verified)' : 'Estimate Summary (Server-Verified)'}</h3>
@@ -2448,6 +2529,8 @@ export function buildAutomatedEmailContent(
       : `${isUpdated ? 'Updated Total:' : 'Estimated Total:'}     $${calculation.grandTotal.toFixed(2)} (50% Deposit Required In Person • No Online Payment)`,
     `Deposit Policy:      A 50% deposit is required in person for the service.`,
     `Window Policy:       ${FLEXIBLE_WINDOW_POLICY_TEXT}`,
+    `24-Hour Edit Policy: Online edits lock 24 hours before your scheduled appointment.`,
+    `Google Calendar:     ${customerCalendarUrl}`,
     ...(customer.notes ? [`Your Notes:          ${customer.notes}`] : []),
     ``,
     isOvernight
@@ -2504,6 +2587,9 @@ export function buildAutomatedEmailContent(
           <div><strong>Date:</strong> ${escapeHtml(appointment.preferredDateFormatted)}</div>
           <div style="margin-top: 4px;"><strong>Time Block:</strong> ${escapeHtml(appointment.preferredWindowLabel)}</div>
           <div style="margin-top: 4px;"><strong>Schedule:</strong> ${escapeHtml(freqLabel)} (${escapeHtml(recurrence.label)})</div>
+          <div style="margin-top: 12px;">
+            <a href="${escapeHtml(customerCalendarUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #0066CC; color: #FFFFFF; text-decoration: none; font-weight: 700; font-size: 13px; padding: 9px 16px; border-radius: 7px;">Open in Google Calendar &rarr;</a>
+          </div>
         </div>
 
         <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px;">
@@ -2558,6 +2644,8 @@ export function buildAutomatedEmailContent(
     icsContent,
     mailtoUrl,
     finishEarlyUrl,
+    ownerCalendarUrl,
+    customerCalendarUrl,
     customerConfirmation: {
       to: safeCustomerEmail,
       replyTo: safeOwnerEmail,
@@ -2957,10 +3045,16 @@ export function createIntakeService({
       if (remoteSyncActive && booking.syncedRemotely) continue;
       const occurrences = expandBookingDates(booking, horizonEndIso);
       for (const occDate of occurrences) {
+        if (booking.skippedDates && booking.skippedDates.has(occDate)) continue;
+        const occEndMinutes =
+          booking.dateEndOverrides && booking.dateEndOverrides.has(occDate)
+            ? booking.dateEndOverrides.get(occDate)
+            : booking.endMinutes;
+        if (occEndMinutes <= booking.startMinutes) continue;
         intervals.push({
           date: occDate,
           startMinutes: booking.startMinutes,
-          endMinutes: booking.endMinutes,
+          endMinutes: occEndMinutes,
           serviceLabel: booking.serviceLabel || 'Booked · Cleaning Appointment',
           customerEmailHash: booking.customerEmailHash || '',
           referenceCode: booking.referenceCode,
@@ -4136,21 +4230,26 @@ export function createIntakeService({
         customTimeOptions.length > 0
           ? `
           <div class="finish-early-custom-panel">
-            <label class="finish-early-custom-label" for="finish-early-custom-time">Or Pick Exact Finish Time (15-min steps):</label>
+            <label class="finish-early-custom-label" for="finish-early-custom-time">Or Pick Exact Finish Time for This Day Only (15-min steps):</label>
             <div class="finish-early-custom-row">
               <select id="finish-early-custom-time" class="finish-early-select" aria-label="Select custom completion time">
                 ${customTimeOptions.join('')}
               </select>
-              <button type="button" class="btn btn-primary" id="btn-finish-custom" data-finish-mode="custom">Update to Selected Time</button>
+              <button type="button" class="btn btn-primary" id="btn-finish-custom" data-finish-mode="custom">Update This Day</button>
             </div>
           </div>`
           : '';
+      const isoDateParts = String(p.date || '').split('-').map(Number);
+      const ownerDayCalUrl =
+        isoDateParts.length === 3 && isoDateParts.every((n) => Number.isInteger(n) && n > 0)
+          ? `https://calendar.google.com/calendar/r/day/${isoDateParts[0]}/${isoDateParts[1]}/${isoDateParts[2]}`
+          : 'https://calendar.google.com/';
       cardHtml = `
         <div class="finish-early-card" id="finish-early-card" data-finish-token="${escapeHtml(token)}">
           <span class="finish-early-kicker">Smarts Pro Solutions &bull; Owner Early-Completion Tool</span>
           <h1>Finish Cleaning Early &amp; Re-Open Calendar</h1>
           <p class="finish-early-copy">
-            Confirm below to shorten this calendar block and re-open remaining weekday time on <strong>smartsprosolutions.com</strong> after an automatic <strong>30-minute heads-up buffer</strong>.
+            Shorten or clear <strong>${escapeHtml(dateFormatted)} only</strong> (future recurring dates stay booked) and re-open remaining weekday time on <strong>smartsprosolutions.com</strong> after an automatic <strong>30-minute heads-up buffer</strong>.
           </p>
           <div class="finish-early-summary">
             <div class="finish-early-row"><span>Reference ID:</span><strong>${escapeHtml(p.ref)}</strong></div>
@@ -4158,12 +4257,18 @@ export function createIntakeService({
             <div class="finish-early-row"><span>Scheduled Calendar Block:</span><strong>${escapeHtml(startLabel)} &ndash; ${escapeHtml(endLabel)}</strong></div>
           </div>
           <div class="finish-early-actions" id="finish-early-actions">
-            <button type="button" class="btn btn-green btn-lg" id="btn-finish-now" data-finish-mode="now">Confirm Finished Early Now (Free Remaining Time)</button>
+            <button type="button" class="btn btn-green btn-lg" id="btn-finish-now" data-finish-mode="now">Confirm Finished Early Now (This Day Only)</button>
             ${customPickerHtml}
-            <button type="button" class="btn btn-outline btn-sm" id="btn-finish-release-all" data-finish-mode="release_all">Release Entire Window (Canceled / Rescheduled)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-finish-release-all" data-finish-mode="release_all">Clear This Day&rsquo;s Slot Only (Keep Future Dates)</button>
+          </div>
+          <div class="finish-early-danger-zone" id="finish-early-danger-zone">
+            <p class="finish-early-danger-copy"><strong>Customer Canceled Permanently?</strong> Removes this appointment and all future recurring dates in the series:</p>
+            <button type="button" class="btn finish-early-danger-btn btn-sm" id="btn-finish-cancel-series" data-finish-mode="cancel_series">Cancel Entire Series (All Future Dates)</button>
           </div>
           <div class="intake-status-banner is-hidden" id="finish-early-status" role="status" aria-live="polite"></div>
           <div class="finish-early-footer">
+            <a href="${escapeHtml(ownerDayCalUrl)}" target="_blank" rel="noopener noreferrer">Open This Date in Google Calendar &rarr;</a>
+            <span class="finish-early-footer-sep" aria-hidden="true">&bull;</span>
             <a href="/">View Live Website Schedule &rarr;</a>
           </div>
         </div>`;
@@ -4275,7 +4380,12 @@ export function createIntakeService({
     }
 
     const rawMode = parsed.mode === undefined ? 'now' : String(parsed.mode);
-    if (rawMode !== 'now' && rawMode !== 'release_all' && rawMode !== 'custom') {
+    if (
+      rawMode !== 'now' &&
+      rawMode !== 'release_all' &&
+      rawMode !== 'custom' &&
+      rawMode !== 'cancel_series'
+    ) {
       return {
         status: 400,
         headers: { 'Cache-Control': 'no-store' },
@@ -4283,6 +4393,7 @@ export function createIntakeService({
       };
     }
     const mode = rawMode;
+    const cancelSeries = mode === 'cancel_series';
 
     // Verify signed owner token BEFORE applying rate limits so verified owners get a generous burst allowance
     // while invalid/unverified token probes remain strictly throttled.
@@ -4353,7 +4464,7 @@ export function createIntakeService({
     let nextBookableStartMinutes = tokenPayload.startMin;
     let earlyEndMinutes = tokenPayload.startMin;
 
-    if (mode === 'release_all') {
+    if (mode === 'release_all' || mode === 'cancel_series') {
       actualFinishMinutes = tokenPayload.startMin;
       earlyEndMinutes = tokenPayload.startMin;
       if (businessNow.isoDate === tokenPayload.date && !isOvernightSlot) {
@@ -4398,7 +4509,7 @@ export function createIntakeService({
       (!isDuringPostMidnightOvernight && businessNow.isoDate < tokenPayload.date) ||
       effectiveNowMinutes <= tokenPayload.startMin
     ) {
-      // Marked complete / released before appointment start time
+      // Marked complete / released before appointment start time (this date only — never cancels recurring series)
       actualFinishMinutes = tokenPayload.startMin;
       earlyEndMinutes = tokenPayload.startMin;
       nextBookableStartMinutes = tokenPayload.startMin;
@@ -4418,15 +4529,31 @@ export function createIntakeService({
       );
     }
 
-    const releaseAll = earlyEndMinutes <= tokenPayload.startMin;
+    const releaseAll = cancelSeries || earlyEndMinutes <= tokenPayload.startMin;
 
-    // 1. Update local in-memory booking hold
+    // 1. Update local in-memory booking hold (preserve future recurring occurrences unless cancelSeries is true)
     const existingLocal = localBookings.get(tokenPayload.ref);
     if (existingLocal) {
-      if (releaseAll) {
+      const localFreq = String(existingLocal.frequency || '').toLowerCase();
+      const isRecurringLocal = Boolean(
+        localFreq &&
+          localFreq !== 'onetime' &&
+          localFreq !== 'overnight' &&
+          localFreq !== 'turnover'
+      );
+      if (cancelSeries) {
         localBookings.delete(tokenPayload.ref);
+      } else if (releaseAll) {
+        if (isRecurringLocal) {
+          if (!existingLocal.skippedDates) existingLocal.skippedDates = new Set();
+          existingLocal.skippedDates.add(tokenPayload.date);
+          if (existingLocal.dateEndOverrides) existingLocal.dateEndOverrides.delete(tokenPayload.date);
+        } else {
+          localBookings.delete(tokenPayload.ref);
+        }
       } else {
-        existingLocal.endMinutes = earlyEndMinutes;
+        if (!existingLocal.dateEndOverrides) existingLocal.dateEndOverrides = new Map();
+        existingLocal.dateEndOverrides.set(tokenPayload.date, earlyEndMinutes);
       }
     }
 
@@ -4448,7 +4575,7 @@ export function createIntakeService({
       }
     }
 
-    // 2. Update any matching remoteBusyIntervals cached in this instance
+    // 2. Update any matching remoteBusyIntervals cached in this instance for this exact date
     remoteBusyIntervals = remoteBusyIntervals
       .map((item) => {
         if (item.date !== tokenPayload.date) return item;
@@ -4464,7 +4591,7 @@ export function createIntakeService({
       })
       .filter(Boolean);
 
-    // 3. Notify Google Apps Script Calendar Bridge to shorten/delete event in Google Calendar
+    // 3. Notify Google Apps Script Calendar Bridge to shorten/delete ONLY this exact date (or full series if cancelSeries)
     let calendarSynced = false;
     const actionTransport = calendarActionTransport || defaultCalendarActionTransport;
     try {
@@ -4480,6 +4607,7 @@ export function createIntakeService({
         nextBookableStartMinutes,
         earlyEndMinutes,
         releaseAll,
+        cancelSeries,
         startIso: getCentralIsoForDateAndMinutes(tokenPayload.date, tokenPayload.startMin),
         earlyEndIso: getCentralIsoForDateAndMinutes(
           tokenPayload.date,
@@ -4532,22 +4660,28 @@ export function createIntakeService({
       })
       .map((w) => w.shortLabel);
 
-    const actualFinishLabel = releaseAll
-      ? 'Full Window Released'
-      : formatMinutesAsTime(actualFinishMinutes);
-    const nextBookableStartLabel = releaseAll
-      ? 'Full Window Released'
-      : formatMinutesAsTime(nextBookableStartMinutes);
-    const earlyEndLabel = releaseAll
-      ? 'Full Window Released'
-      : formatMinutesAsTime(earlyEndMinutes);
+    const actualFinishLabel = cancelSeries
+      ? 'Entire Series Canceled'
+      : releaseAll
+        ? 'This Day Cleared'
+        : formatMinutesAsTime(actualFinishMinutes);
+    const nextBookableStartLabel = cancelSeries
+      ? 'Entire Series Canceled'
+      : releaseAll
+        ? 'This Day Cleared'
+        : formatMinutesAsTime(nextBookableStartMinutes);
+    const earlyEndLabel = cancelSeries
+      ? 'Entire Series Canceled'
+      : releaseAll
+        ? 'This Day Cleared'
+        : formatMinutesAsTime(earlyEndMinutes);
 
     return {
       status: 200,
       headers: { 'Cache-Control': 'no-store' },
       body: {
         success: true,
-        code: releaseAll ? 'WINDOW_RELEASED' : 'FINISHED_EARLY',
+        code: cancelSeries ? 'SERIES_CANCELED' : releaseAll ? 'WINDOW_RELEASED' : 'FINISHED_EARLY',
         referenceCode: tokenPayload.ref,
         date: tokenPayload.date,
         dateFormatted: formatReadableDate(tokenPayload.date),
@@ -4559,11 +4693,14 @@ export function createIntakeService({
         earlyEndMinutes,
         earlyEndLabel,
         releaseAll,
+        cancelSeries,
         calendarSynced,
         openWindowsNow,
-        message: releaseAll
-          ? `Full cleaning window on ${formatReadableDate(tokenPayload.date)} released. Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
-          : `Marked finished at ${actualFinishLabel} (+${FINISH_EARLY_BUFFER_MINUTES}-min heads-up buffer → next open start ${nextBookableStartLabel}) on ${formatReadableDate(tokenPayload.date)}. Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None (remaining slots still overlap)'}.`
+        message: cancelSeries
+          ? `Entire recurring series (starting ${formatReadableDate(tokenPayload.date)} and all future dates) has been canceled and removed from the schedule. Open windows on ${formatReadableDate(tokenPayload.date)} now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
+          : releaseAll
+            ? `Cleared ${formatReadableDate(tokenPayload.date)} only — all future recurring dates remain intact. Open windows on this date now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
+            : `Marked finished at ${actualFinishLabel} (+${FINISH_EARLY_BUFFER_MINUTES}-min heads-up buffer → next open start ${nextBookableStartLabel}) on ${formatReadableDate(tokenPayload.date)} only (future recurring dates unchanged). Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None (remaining slots still overlap)'}.`
       }
     };
   }

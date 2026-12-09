@@ -489,6 +489,65 @@ body.modal-open { overflow: hidden; }
 .selected-appointment-banner.is-locked { background: #EFF6FF; border-color: #93C5FD; color: #1E3A8A; }
 .selected-appointment-banner.is-unavailable-day { background: #FFFBEB; border-color: #FCD34D; color: #92400E; }
 
+.calendar-edit-cutoff-notice {
+  margin-top: 0.6rem;
+  padding: 0.72rem 0.92rem;
+  border-radius: 10px;
+  background: #FEF2F2;
+  border: 1.5px solid #FCA5A5;
+  border-left: 4px solid #DC2626;
+  color: #991B1B;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.58rem;
+  font-size: 0.83rem;
+  line-height: 1.45;
+}
+.calendar-edit-cutoff-notice.is-immediate-lock {
+  background: #FEF2F2;
+  border-color: #EF4444;
+  border-left-width: 4px;
+  color: #991B1B;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.1);
+}
+.calendar-edit-cutoff-icon {
+  color: #DC2626;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.calendar-edit-cutoff-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  min-width: 0;
+}
+.calendar-edit-cutoff-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: #B91C1C;
+  letter-spacing: 0.01em;
+}
+.calendar-edit-cutoff-text {
+  margin: 0;
+  font-weight: 600;
+  color: #991B1B;
+}
+
+.intake-cutoff-policy-note {
+  margin: 0 0 0.65rem;
+  padding: 0.62rem 0.85rem;
+  border-radius: 9px;
+  background: #FEF2F2;
+  border: 1px solid #FCA5A5;
+  color: #B91C1C;
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.42;
+}
+
 .upcoming-bookings-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.7rem; padding-top: 0.65rem; border-top: 1px solid #E2E8F0; font-size: 0.8rem; color: #64748B; }
 .upcoming-bookings-title { font-weight: 700; color: #475569; }
 .upcoming-bookings-list { display: flex; flex-wrap: wrap; gap: 0.35rem 0.65rem; }
@@ -675,9 +734,44 @@ body.modal-open { overflow: hidden; }
 .finish-early-actions { display: flex; flex-direction: column; gap: 0.65rem; margin-bottom: 1rem; }
 .finish-early-actions .btn { width: 100%; justify-content: center; text-align: center; white-space: normal; }
 .finish-early-open-list { margin-top: 0.45rem; font-weight: 700; }
-.finish-early-footer { margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid #E2E8F0; text-align: center; }
+.finish-early-danger-zone {
+  margin-top: 0.9rem;
+  margin-bottom: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+}
+.finish-early-danger-copy {
+  margin: 0 0 0.6rem;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: #991B1B;
+}
+.finish-early-danger-btn {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+  white-space: normal;
+  background: #FFFFFF;
+  color: #B91C1C;
+  border: 1.5px solid #F87171;
+  font-weight: 700;
+}
+.finish-early-danger-btn:hover:not(:disabled) {
+  background: #FEE2E2;
+  border-color: #DC2626;
+  color: #991B1B;
+}
+.finish-early-danger-btn.is-armed {
+  background: #DC2626;
+  border-color: #B91C1C;
+  color: #FFFFFF;
+}
+.finish-early-footer { margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid #E2E8F0; text-align: center; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.45rem 0.65rem; }
 .finish-early-footer a { color: var(--blue-primary); font-weight: 700; font-size: 0.9rem; text-decoration: none; }
 .finish-early-footer a:hover { text-decoration: underline; }
+.finish-early-footer-sep { color: #94A3B8; }
 
 @media (max-width: 959px) {
   .modal-container-wide {

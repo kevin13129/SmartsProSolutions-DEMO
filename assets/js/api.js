@@ -183,7 +183,13 @@
     }
 
     const cleanMode =
-      mode === 'release_all' ? 'release_all' : mode === 'custom' ? 'custom' : 'now';
+      mode === 'cancel_series'
+        ? 'cancel_series'
+        : mode === 'release_all'
+          ? 'release_all'
+          : mode === 'custom'
+            ? 'custom'
+            : 'now';
     const requestBody = {
       token: token.trim(),
       mode: cleanMode

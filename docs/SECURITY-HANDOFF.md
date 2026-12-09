@@ -39,7 +39,7 @@ those documents authoritative rather than duplicating their full requirements.
   - **Fail-Closed Delivery Boundary & Zero-Leak Fallback**: If neither `RESEND_API_KEY` nor `EMAIL_WEBHOOK_URL` is configured (`503 EMAIL_PROVIDER_UNCONFIGURED`), if an Apps Script webhook returns HTML instead of JSON, or if Apps Script reports `customerEmailSent !== true` (`502 EMAIL_DISPATCH_FAILED`), `/api/estimate-request` fails closed with an `ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE` banner and a Retry button when no confirmed `updateToken` exists, and returns a scrubbed pre-addressed `mailto:` link (never containing owner-only Finish-Early URLs) and `.ics` calendar download.
     - **Proactive Booking-Loop, Replay, Injection & Webhook Hardening (`2026-12-01`)**: Online edits per booking are capped at `5` (`400 MAX_UPDATES_REACHED`) with tighter edit burst throttling (`10 / 10 min` per booking ref and per IP), replayed older `updateToken`s that try to roll back a confirmed upgrade are blocked (`409 STALE_UPDATE_TOKEN`), `specificAreasText` and `serviceDetails` enforce the same URL/phishing, payment-card, and `<`/`>` guards as contact notes, owner Finish-Early URLs always use `PUBLIC_SITE_URL` or the canonical production origin (never untrusted `Origin`/`X-Forwarded-Host`), API endpoints resolve client IPs from trusted Vercel edge headers (`x-vercel-forwarded-for` / `x-real-ip`), in-memory rate-limit/idempotency maps prune automatically, and Apps Script (`2026-12-v7`+) supports HMAC-SHA256 `webhookAuth` verification via `WEBHOOK_SECRET` Script Property matching Vercel's `EMAIL_WEBHOOK_SECRET`.
     - **Anti-Spam, Anti-Injection, Transport & Quota Hardening (`2026-12-08`)**: Shared `readBoundedBody(req)` streams raw HTTP bodies without invoking Vercel's lazy `req.body` getter first and fast-rejects oversized `Content-Length` headers (`413`); per-contact rate limiting canonicalizes `+tag` sub-addressing and Gmail dot aliases (`canonicalizeEmailForRateLimit`) and enforces a dedicated **per-phone rate limit** (`phone:<10-digits>`) to block mail-bombing and alias-rotation spam; no-op `updateToken` edits (`computeBookingChangeItems === 0`) are rejected (`400 NO_CHANGES_DETECTED`); `customer.notes` now blocks `<`/`>` HTML tags (preventing markup injection into Google Calendar event descriptions); all text inputs block Unicode Bidirectional override & zero-width spoofing characters (`U+200B–U+200F`, `U+202A–U+202E`, `U+2060–U+2069`, `U+FEFF`); URL/phishing detection blocks bare spam domains, obfuscated `[dot]` domains, and BBCode links while allowing `@domain` email mentions in notes; sensitive-secret detection rejects explicit SSNs and alarm/gate/keypad/lockbox codes (`400 SENSITIVE_DATA_REJECTED`); strict RFC 5321/5322 email syntax + expanded disposable domain blocking is enforced; `Sec-Fetch-Mode` (`no-cors`/`navigate`) and cross-site `Referer` fallbacks return `403`; `GET /api/calendar-availability` enforces per-IP rate limiting (`60/min`) and `15s` single-flight `doGet` cache deduplication (invalidated on mutations); `/api/finish-early` adds `<meta name="referrer" content="no-referrer">`, address-bar `?token=` scrubbing (`history.replaceState`), `2048`-byte token caps, and invalid-token probe throttling; `vercel.json` adds `X-Permitted-Cross-Domain-Policies: none`; `.vercelignore` excludes `public/`, `docs/`, and `.agents/`; and `scripts/preview.mjs` defaults to loopback `127.0.0.1` with framing disabled.
-- Security and intake changes are implemented and tested locally. **Pending live Vercel deploy and Apps Script `Manage deployments` update to `2026-12-v8` on the owner's Google account.**
+- Security and intake changes are implemented and tested locally. **Pending live Vercel deploy and Apps Script `Manage deployments` update to `2026-12-v9` on the owner's Google account.**
 
 ## What changed and where
 
@@ -54,6 +54,8 @@ those documents authoritative rather than duplicating their full requirements.
 
 ## Verification record
 
+- Locally verified (`2026-12-08`, Direct Google Calendar email links, cached-browser 24-hour edit cutoff hardening, & single-day vs. cancel-entire-series Finish-Early protection) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm run build` (`19/19` unit & security tests passing + `24` approved public files built in `dist/`), and `npm run test:browser` (`4/4` headless Chrome CDP suites passing with zero CSP violations), covering: direct `https://calendar.google.com/calendar/r/day/...` owner button/link and pre-filled `https://calendar.google.com/calendar/render?action=TEMPLATE&...` customer button/link (with `ctz=America/Chicago`, midnight rollover support, recurring `RRULE`, and zero Finish-Early/token leakage) in `server/intake-service.mjs`, verified server-clock 24-hour lock (`400 EDIT_WINDOW_CLOSED_24H`), locked date/time (`400 APPOINTMENT_TIME_LOCKED`), unverified same-slot overwrite block (`409 SLOT_ALREADY_BOOKED`), client-side cached-tab auto-lock (`handleEstimateSubmit` guard, `serverCutoffLocked` handling, `focus`/`visibilitychange`/poll snap-back, and left recap card pinning strictly to the server-verified confirmed receipt in `assets/js/booking-modal.js`), and single-day-only Finish-Early / **Clear This Day's Slot Only** (`ev.deleteEvent()` / `skippedDates` / `dateEndOverrides` matched strictly by exact `YYYY-MM-DD` including exact year so future recurring weeks, months, or years are never erased) paired with an explicit two-tap **Cancel Entire Series (All Future Dates)** button (`mode: 'cancel_series'`, `ser.deleteEventSeries()` in Apps Script `2026-12-v9`).
+- Locally verified (`2026-12-08`, Red 24-hour edit cutoff policy notice in final checkout walkthrough) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm run build` (`18/18` unit & security tests passing + `24` approved public files built in `dist/`), and `npm run test:browser` (`4/4` headless Chrome CDP suites passing with zero CSP violations), covering: dynamic red `#calendar-edit-cutoff-notice` banner below the selected date/time and red `#intake-cutoff-policy-note` reminder above final submit in `assets/js/booking-modal.js` / `assets/css/security.css` (strict CSP, zero inline styles, `document.createElementNS` icon), clearly showing the exact `America/Chicago` 1-day (24-hour) edit lock cutoff date/time or immediate lock when a customer selects an appointment within 24 hours.
 - Locally verified (`2026-12-08`, Organizing per Area & Specific Areas Add-On removal + stale `laundry` client key fix) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm run build` (`18/18` unit & security tests passing + `24` approved public files built in `dist/`), and `npm run test:browser` (`4/4` headless Chrome CDP suites passing with zero CSP violations), covering: complete removal of **Organizing per Area** (`organizing`, `#addon-item-organizing`) and **Specific Areas Add-On** (`#step5-specific-areas-block`, Priority Focus Levels 1–6) from Step 5 UI, booking modal edit panel, client calculator/API payloads, and server pricing/validation/diffs/emails (now rejecting `addons.organizing` with `400 INVALID_ADDONS`, `scopeMode: 'specific'` with `400 INVALID_SCOPE_MODE`, and `specificAreasText`/`specificHours` with `400 INVALID_QUOTE_FIELDS` fail-closed), plus removal of the stale `laundry` field from `assets/js/api.js` request payloads while preserving **Extra Notes (Optional)** (`#input-service-details`) and the 6 remaining Step 5 add-ons.
 - Locally verified (`2026-12-08`, Estimate clarity, ambient glow/motion, all-times flexible policy & 30-min Finish-Early buffer) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm run build` (`18/18` unit & security tests passing + `24` approved public files built in `dist/`), and `npm run test:browser` (`4/4` headless Chrome CDP suites passing with zero CSP violations), covering: tightened scannable Estimate copy across wizard steps/summary/modal, explicit all-times flexible arrival window policy wording (morning, midday, afternoon, overnight — no single-slot ambiguity), CSS-class-only reactive ambient glowing lights in `#calculator` & compositor-only interactive motion with `prefers-reduced-motion: reduce`, and the automatic **30-minute Finish-Early heads-up buffer** (`FINISH_EARLY_BUFFER_MINUTES = 30`, rounded up to clean 15-min marks) that unlocks post-finish same-day windows (e.g. `10:24 AM + 30 min = 10:54 AM → 11:00 AM – 2:00 PM`) and emits server-validated dynamic 3-hour early-opening slots (e.g. `9:24 AM + 30 min = 9:54 AM → 10:00 AM – 1:00 PM`) while rejecting arbitrary forged slot strings (`400 INVALID_ARRIVAL_WINDOW`) and blocking bookings inside the 30-min buffer (`400 SAME_DAY_CUTOFF`).
 - Locally verified (`2026-12-08`, pricing/calendar/Finish-Early update) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm run build` (`17/17` unit & security tests passing + `24` approved public files built in `dist/`), and `npm run test:browser` (`4/4` headless Chrome CDP suites passing with zero CSP violations), covering: complete Laundry add-on removal (`400 INVALID_ADDONS`), square-footage parallel scaling (`1 + ((sqft - 1000) / 500) * 0.25`, base `$35`) for whole-home Interior Windows (`0|1`) and Pet Detailing (`0|1`), Weekly-priority schedule surcharges (`2026-12-weekly-anchor-sqft-addons-v3`: Weekly `+$0`, Bi-Weekly `max($30, 15%)`, Monthly `max($55, 25%)`, One-Time `max($70, 30%)`), flexible arrival window policy wording across UI and owner/customer emails, live Shreveport Central Time clock sync (`America/Chicago`) with same-day weekday booking (`SAME_DAY_LEAD_MINUTES = 120`, `400 SAME_DAY_CUTOFF`, `CUTOFF_PASSED` slot states, 30-second live modal auto-polling), and verified-owner `/api/finish-early` token verification before rate limiting (`30 / 10 min`, overridable via `FINISH_EARLY_RATE_LIMIT_MAX`, vs `10 / 10 min` for invalid tokens) plus the custom 15-minute end-time picker (`mode: 'custom'`, `400 INVALID_CUSTOM_END_TIME`).
@@ -61,7 +63,7 @@ those documents authoritative rather than duplicating their full requirements.
 - Locally verified (`2026-12-03`) via `npm run build` (`15/15` tests + `24` approved public files built in `dist/` including compressed slow-motion hero MP4s and `media-src 'self'` CSP), `npm run test:browser` (all 4 Chrome CDP checks passing with zero CSP violations and `200`/`206` same-origin asset checks), and Chrome CDP live playback + error-fallback + screenshot inspection at `1440×1000`, `820×1024`, and `390×844`.
 - Locally verified (`2026-12-01`) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm audit --omit=dev` (`0` vulnerabilities, `0` external runtime dependencies), `npm run build`, and `CHROME_PATH=/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell npm run test:browser`, including `METHOD:PUBLISH` `.ics` generation, Commercial Walkthrough edit + notes update flow, `MAX_UPDATES_REACHED` (5-edit cap), `STALE_UPDATE_TOKEN` replay block, `specificAreasText` phishing/card/tag rejection, canonical Finish-Early link host-poisoning guard, `resolveClientIp` proxy header handling, and signed `webhookAuth` payload verification.
 - Documentation aligned (`2026-11-28`): Updated `AGENTS.md`, `README.md`, `SECURITY.md`, added root `DESIGN.md` and `LAUNCH.md`, and added top handoff pointers to historical `docs/SECURITY-BASELINE.md` and `docs/SECURITY-ROADMAP.md` (all kept outside `security/public-files.json` / `dist/`).
-- Live verification status: The owner reported that live Vercel hosting, automated email delivery, and Google Calendar sync were verified externally on an earlier deployment. All `2026-12-08` repo-side updates (Organizing per Area & Specific Areas Add-On removal, stale `laundry` payload fix, Estimate copy polish, ambient glow/animations, pricing, sq-ft scaled Interior Windows/Pets, Laundry removal, live Central Time same-day availability, all-times flexible arrival window policy, 30-min Finish-Early heads-up buffer + dynamic 3-hr early openings, verified-owner Finish-Early rate-limit & custom end-time picker) are **code present and tested locally**; live Vercel deploy, Apps Script `2026-12-v8` redeploy (if not already deployed), and live end-to-end verification remain **pending / unverified live** until deployed (see `LAUNCH.md`).
+- Live verification status: The owner reported that live Vercel hosting, automated email delivery, and Google Calendar sync were verified externally on an earlier deployment. All `2026-12-08` repo-side updates (direct Google Calendar email links, cached-browser 24-hour lock hardening, single-day Finish-Early / Clear Slot Only vs. Cancel Entire Series protection, red 24-hour edit cutoff checkout notice, Organizing per Area & Specific Areas Add-On removal, stale `laundry` payload fix, Estimate copy polish, ambient glow/animations, pricing, sq-ft scaled Interior Windows/Pets, Laundry removal, live Central Time same-day availability, all-times flexible arrival window policy, 30-min Finish-Early heads-up buffer + dynamic 3-hr early openings, verified-owner Finish-Early rate-limit & custom end-time picker) are **code present and tested locally**; live Vercel deploy, Apps Script `2026-12-v9` redeploy on the owner's Google account, and live end-to-end verification remain **pending / unverified live** until deployed (see `LAUNCH.md`).
 
 ## Configuring automated email & bidirectional Google Calendar in Vercel
 
@@ -353,7 +355,7 @@ those documents authoritative rather than duplicating their full requirements.
          return ContentService
            .createTextOutput(JSON.stringify({
              ok: false,
-             scriptVersion: '2026-12-v8',
+             scriptVersion: '2026-12-v9',
              error: 'Malformed JSON webhook payload.'
            }))
            .setMimeType(ContentService.MimeType.JSON);
@@ -362,7 +364,7 @@ those documents authoritative rather than duplicating their full requirements.
          return ContentService
            .createTextOutput(JSON.stringify({
              ok: false,
-             scriptVersion: '2026-12-v8',
+             scriptVersion: '2026-12-v9',
              error: 'Unauthorized webhook request.'
            }))
            .setMimeType(ContentService.MimeType.JSON);
@@ -371,15 +373,33 @@ those documents authoritative rather than duplicating their full requirements.
        const cal = CalendarApp.getDefaultCalendar();
 
        if (data.action === 'finishEarly') {
-         const dayStart = new Date(data.date + 'T00:00:00-06:00');
-         const dayEnd = new Date(data.date + 'T23:59:59-05:00');
-         const events = cal.getEvents(dayStart, dayEnd);
+         const targetIso = String(data.date || '').trim();
+         const refCode = String(data.referenceCode || '').trim();
+         if (!/^\d{4}-\d{2}-\d{2}$/.test(targetIso) || !refCode) {
+           return ContentService
+             .createTextOutput(JSON.stringify({
+               ok: false,
+               updated: false,
+               scriptVersion: '2026-12-v9',
+               error: 'Missing date or referenceCode.'
+             }))
+             .setMimeType(ContentService.MimeType.JSON);
+         }
+         // Search +/- 36h around targetIso noon UTC so DST transitions never miss an event,
+         // then strictly match the EXACT local YYYY-MM-DD (including exact year!) so single-day
+         // clears or early finishes NEVER touch future weeks, months, or years.
+         const anchorUtc = new Date(targetIso + 'T12:00:00Z');
+         const searchStart = new Date(anchorUtc.getTime() - 36 * 60 * 60 * 1000);
+         const searchEnd = new Date(anchorUtc.getTime() + 36 * 60 * 60 * 1000);
+         const events = cal.getEvents(searchStart, searchEnd);
          for (let i = 0; i < events.length; i++) {
            const ev = events[i];
+           const evDateIso = Utilities.formatDate(ev.getStartTime(), TZ, 'yyyy-MM-dd');
+           if (evDateIso !== targetIso) continue;
            const title = ev.getTitle() || '';
            const desc = ev.getDescription() || '';
-           if (title.indexOf(data.referenceCode) !== -1 || desc.indexOf(data.referenceCode) !== -1) {
-             if (data.releaseAll) {
+           if (title.indexOf(refCode) !== -1 || desc.indexOf(refCode) !== -1) {
+             if (data.cancelSeries) {
                if (ev.isRecurringEvent()) {
                  const ser = ev.getEventSeries();
                  if (ser) ser.deleteEventSeries();
@@ -387,16 +407,46 @@ those documents authoritative rather than duplicating their full requirements.
                } else {
                  ev.deleteEvent();
                }
-             } else {
-               ev.setTime(ev.getStartTime(), new Date(data.earlyEndIso));
+               return ContentService
+                 .createTextOutput(JSON.stringify({
+                   ok: true,
+                   updated: true,
+                   scope: 'series_canceled',
+                   scriptVersion: '2026-12-v9'
+                 }))
+                 .setMimeType(ContentService.MimeType.JSON);
              }
+             if (data.releaseAll) {
+               // Single-day clear ONLY: ev.deleteEvent() removes ONLY this exact YYYY-MM-DD
+               // occurrence while preserving all future weekly, bi-weekly, monthly, or yearly dates.
+               ev.deleteEvent();
+               return ContentService
+                 .createTextOutput(JSON.stringify({
+                   ok: true,
+                   updated: true,
+                   scope: 'single_day_cleared',
+                   scriptVersion: '2026-12-v9'
+                 }))
+                 .setMimeType(ContentService.MimeType.JSON);
+             }
+             // Single-day early finish: shortens ONLY this exact YYYY-MM-DD occurrence.
+             ev.setTime(ev.getStartTime(), new Date(data.earlyEndIso));
              return ContentService
-               .createTextOutput(JSON.stringify({ ok: true, updated: true }))
+               .createTextOutput(JSON.stringify({
+                 ok: true,
+                 updated: true,
+                 scope: 'single_day_shortened',
+                 scriptVersion: '2026-12-v9'
+               }))
                .setMimeType(ContentService.MimeType.JSON);
            }
          }
          return ContentService
-           .createTextOutput(JSON.stringify({ ok: true, updated: false }))
+           .createTextOutput(JSON.stringify({
+             ok: true,
+             updated: false,
+             scriptVersion: '2026-12-v9'
+           }))
            .setMimeType(ContentService.MimeType.JSON);
        }
 
@@ -431,7 +481,7 @@ those documents authoritative rather than duplicating their full requirements.
          return ContentService
            .createTextOutput(JSON.stringify({
              ok: false,
-             scriptVersion: '2026-12-v7',
+             scriptVersion: '2026-12-v9',
              referenceCode: data.referenceCode || '',
              ownerEmailSent: false,
              ownerEmailError: ownerEmailError,
@@ -481,7 +531,7 @@ those documents authoritative rather than duplicating their full requirements.
        return ContentService
          .createTextOutput(JSON.stringify({
            ok: true,
-           scriptVersion: '2026-12-v7',
+           scriptVersion: '2026-12-v9',
            referenceCode: data.referenceCode || '',
            ownerEmailSent: ownerEmailSent,
            customerEmailSent: customerEmailSent,
@@ -495,7 +545,7 @@ those documents authoritative rather than duplicating their full requirements.
          .setMimeType(ContentService.MimeType.JSON);
      }
      ```
-   - Click **Deploy -> Manage deployments -> Edit -> Version: New version** (keeping `Execute as: Me` and `Who has access: Anyone`) so your existing `EMAIL_WEBHOOK_URL` immediately serves the updated script (`2026-12-v7`).
+   - Click **Deploy -> Manage deployments -> Edit -> Version: New version** (keeping `Execute as: Me` and `Who has access: Anyone`) so your existing `EMAIL_WEBHOOK_URL` immediately serves the updated script (`2026-12-v9`).
    - **Recommended proactive lock-down**: Generate one random 32+ character string, save it in Vercel as `EMAIL_WEBHOOK_SECRET`, and save the exact same string in Apps Script (**Project Settings -> Script Properties -> Add script property -> `WEBHOOK_SECRET`**). Once set in both places, any direct request to your Apps Script URL without a valid 5-minute HMAC signature is rejected immediately. Also ensure `EMAIL_WEBHOOK_URL`, `FINISH_EARLY_SECRET` (random 32+ char string), and `PUBLIC_SITE_URL=https://www.smartsprosolutions.com` are saved in Vercel.
 2. **Option B — Resend Transactional Email API (`RESEND_API_KEY`)**:
    - Set `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `OWNER_NOTIFICATION_EMAIL=smartsprosolutions@gmail.com`, and `FINISH_EARLY_SECRET` in Vercel.

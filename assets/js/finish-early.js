@@ -63,15 +63,34 @@
     const btnCustom = document.getElementById('btn-finish-custom');
     const selectCustomTime = document.getElementById('finish-early-custom-time');
     const btnReleaseAll = document.getElementById('btn-finish-release-all');
+    const btnCancelSeries = document.getElementById('btn-finish-cancel-series');
+    const dangerZone = document.getElementById('finish-early-danger-zone');
     const statusBanner = document.getElementById('finish-early-status');
 
     if (!token || !statusBanner) return;
 
-    const actionButtons = [btnNow, btnCustom, btnReleaseAll].filter(Boolean);
+    const actionButtons = [btnNow, btnCustom, btnReleaseAll, btnCancelSeries].filter(Boolean);
     let inFlight = false;
+    let cancelSeriesArmed = false;
+    let cancelSeriesArmTimer = null;
+
+    function resetCancelSeriesArm() {
+      cancelSeriesArmed = false;
+      if (cancelSeriesArmTimer) {
+        clearTimeout(cancelSeriesArmTimer);
+        cancelSeriesArmTimer = null;
+      }
+      if (btnCancelSeries) {
+        btnCancelSeries.classList.remove('is-armed');
+        btnCancelSeries.textContent = 'Cancel Entire Series (All Future Dates)';
+      }
+    }
 
     async function handleAction(mode) {
       if (inFlight) return;
+      if (mode !== 'cancel_series') {
+        resetCancelSeriesArm();
+      }
       if (
         !window.SmartsProBackend ||
         typeof window.SmartsProBackend.confirmFinishEarly !== 'function'
@@ -108,8 +127,10 @@
       renderStatus(
         statusBanner,
         'warning',
-        'Updating Calendar...',
-        'Syncing your updated finish time with Google Calendar and smartsprosolutions.com...'
+        mode === 'cancel_series' ? 'Canceling Entire Series...' : 'Updating Calendar...',
+        mode === 'cancel_series'
+          ? 'Removing this appointment and all future recurring dates from Google Calendar and smartsprosolutions.com...'
+          : 'Syncing your single-day schedule update with Google Calendar and smartsprosolutions.com...'
       );
 
       try {
@@ -119,18 +140,28 @@
           customEndMinutes
         );
         if (result && result.success) {
+          const successHeading = result.cancelSeries
+            ? 'Entire Recurring Series Canceled'
+            : result.releaseAll
+              ? 'This Day Cleared (Future Dates Kept)'
+              : `Updated This Day's End Time: ${result.earlyEndLabel}`;
           renderStatus(
             statusBanner,
             'success',
-            result.releaseAll ? 'Cleaning Window Released' : `Updated End Time: ${result.earlyEndLabel}`,
+            successHeading,
             result.message || 'Calendar availability has been updated on smartsprosolutions.com.',
             result.openWindowsNow
           );
-          if (result.releaseAll) {
+          if (result.releaseAll || result.cancelSeries) {
             if (btnNow) btnNow.classList.add('is-hidden');
             if (btnReleaseAll) btnReleaseAll.classList.add('is-hidden');
             const customPanel = document.querySelector('.finish-early-custom-panel');
             if (customPanel) customPanel.classList.add('is-hidden');
+            if (result.cancelSeries && dangerZone) {
+              dangerZone.classList.add('is-hidden');
+            } else if (btnCancelSeries) {
+              btnCancelSeries.disabled = false;
+            }
           } else {
             actionButtons.forEach((btn) => {
               btn.disabled = false;
@@ -151,6 +182,7 @@
         }
       } finally {
         inFlight = false;
+        resetCancelSeriesArm();
       }
     }
 
@@ -162,6 +194,19 @@
     }
     if (btnReleaseAll) {
       btnReleaseAll.addEventListener('click', () => handleAction('release_all'));
+    }
+    if (btnCancelSeries) {
+      btnCancelSeries.addEventListener('click', () => {
+        if (inFlight) return;
+        if (!cancelSeriesArmed) {
+          cancelSeriesArmed = true;
+          btnCancelSeries.classList.add('is-armed');
+          btnCancelSeries.textContent = 'Tap Again to Permanently Cancel All Future Dates';
+          cancelSeriesArmTimer = setTimeout(resetCancelSeriesArm, 8000);
+          return;
+        }
+        handleAction('cancel_series');
+      });
     }
   });
 })();

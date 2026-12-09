@@ -187,6 +187,36 @@
     return svg;
   }
 
+  function createAlertIcon(size = 17) {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const circle = document.createElementNS(svgNs, 'circle');
+    circle.setAttribute('cx', '12');
+    circle.setAttribute('cy', '12');
+    circle.setAttribute('r', '10');
+    const line1 = document.createElementNS(svgNs, 'line');
+    line1.setAttribute('x1', '12');
+    line1.setAttribute('y1', '8');
+    line1.setAttribute('x2', '12');
+    line1.setAttribute('y2', '12');
+    const line2 = document.createElementNS(svgNs, 'line');
+    line2.setAttribute('x1', '12');
+    line2.setAttribute('y1', '16');
+    line2.setAttribute('x2', '12.01');
+    line2.setAttribute('y2', '16');
+    svg.append(circle, line1, line2);
+    return svg;
+  }
+
   function prefersReducedMotion() {
     return (
       typeof window.matchMedia === 'function' &&
@@ -613,28 +643,65 @@
     });
   }
 
+  function getActiveRecapSource() {
+    const confirmed = schedulerState.confirmedSubmission;
+    if (
+      schedulerState.viewMode === 'confirmed' &&
+      confirmed &&
+      confirmed.quote &&
+      confirmed.verifiedEstimate
+    ) {
+      return {
+        state: confirmed.quote,
+        calculation: confirmed.verifiedEstimate,
+        isLockedConfirmed: true
+      };
+    }
+    const quote = window.SmartsProCurrentQuote;
+    if (!quote) return null;
+    return {
+      state: quote.state,
+      calculation: quote.calculation,
+      isLockedConfirmed: false
+    };
+  }
+
   /**
    * Updates the top Estimate Recap Card inside the modal whenever the quote changes.
+   * When viewing a confirmed/locked booking, strictly mirrors the server-verified confirmed receipt
+   * so unconfirmed calculator clicks in a cached tab can never spoof the modal summary.
    */
   function refreshModalRecapUI() {
-    const quote = window.SmartsProCurrentQuote;
+    const quote = getActiveRecapSource();
     if (!quote) return;
 
     const isCommercial = quote.state.serviceCategory === 'commercial';
 
     if (modalBookingTitle) {
-      modalBookingTitle.textContent = isCommercial
-        ? 'Review Walkthrough & Pick a Time'
-        : 'Review Estimate & Pick a Time';
+      modalBookingTitle.textContent = quote.isLockedConfirmed
+        ? isCommercial
+          ? 'Confirmed Walkthrough Receipt'
+          : 'Confirmed Appointment Receipt'
+        : isCommercial
+          ? 'Review Walkthrough & Pick a Time'
+          : 'Review Estimate & Pick a Time';
     }
     if (modalQuoteRecap) {
       modalQuoteRecap.classList.toggle('is-custom-walkthrough-quote', isCommercial);
     }
     if (modalRecapDesktopTitle) {
-      modalRecapDesktopTitle.textContent = isCommercial ? 'Walkthrough Summary' : 'Your Estimate';
+      modalRecapDesktopTitle.textContent = quote.isLockedConfirmed
+        ? 'Confirmed Receipt'
+        : isCommercial
+          ? 'Walkthrough Summary'
+          : 'Your Estimate';
     }
     if (modalRecapToggleTitle) {
-      modalRecapToggleTitle.textContent = isCommercial ? 'Walkthrough Summary' : 'Estimate Summary';
+      modalRecapToggleTitle.textContent = quote.isLockedConfirmed
+        ? 'Confirmed Receipt'
+        : isCommercial
+          ? 'Walkthrough Summary'
+          : 'Estimate Summary';
     }
 
     if (recapService) {
@@ -999,16 +1066,22 @@
     updateSubmitButtonLockState();
   }
 
-  function isConfirmedBookingWithin24Hours(confirmed) {
-    if (!confirmed || !confirmed.appointment) return false;
-    const isoDate = confirmed.appointment.preferredDate || '';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
-    const timing = WINDOW_TIMINGS[confirmed.appointment.preferredWindow];
-    const startMin = Number.isFinite(Number(confirmed.confirmedStartMinutes))
-      ? Number(confirmed.confirmedStartMinutes)
-      : timing
-        ? timing.startMinutes
-        : 480;
+  function parseWindowStartMinutes(windowId, explicitStartMinutes) {
+    if (explicitStartMinutes !== undefined && explicitStartMinutes !== null && Number.isFinite(Number(explicitStartMinutes))) {
+      return Number(explicitStartMinutes);
+    }
+    const timing = WINDOW_TIMINGS[windowId];
+    if (timing) return timing.startMinutes;
+    const dynMatch = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(String(windowId || ''));
+    if (dynMatch) {
+      return parseInt(dynMatch[1], 10) * 60 + parseInt(dynMatch[2], 10);
+    }
+    return 480;
+  }
+
+  function getAppointmentCutoffInfo(isoDate, windowId, explicitStartMinutes) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))) return null;
+    const startMin = parseWindowStartMinutes(windowId, explicitStartMinutes);
     const [y, m, d] = isoDate.split('-').map(Number);
     const hh = Math.floor(startMin / 60);
     const mm = startMin % 60;
@@ -1028,8 +1101,45 @@
     }
     const startIso = `${isoDate}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00${offsetStr}`;
     const apptStartMs = Date.parse(startIso);
-    if (!Number.isFinite(apptStartMs)) return false;
-    return Date.now() > apptStartMs - 24 * 60 * 60 * 1000;
+    if (!Number.isFinite(apptStartMs)) return null;
+
+    const cutoffMs = apptStartMs - 24 * 60 * 60 * 1000;
+    let cutoffLabel = `${formatFullDateUtc(addDaysYmd(isoDate, -1)).replace(/,\s*\d{4}$/, '')} at ${formatMinutesAsTime(startMin)}`;
+    try {
+      const dateStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago',
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric'
+      }).format(new Date(cutoffMs));
+      const timeStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      }).format(new Date(cutoffMs));
+      cutoffLabel = `${dateStr} at ${timeStr}`;
+    } catch {
+      // Keep fallback label
+    }
+
+    return {
+      apptStartMs,
+      cutoffMs,
+      cutoffLabel,
+      isWithin24Hours: Date.now() > cutoffMs
+    };
+  }
+
+  function isConfirmedBookingWithin24Hours(confirmed) {
+    if (!confirmed || !confirmed.appointment) return false;
+    if (confirmed.serverCutoffLocked) return true;
+    const info = getAppointmentCutoffInfo(
+      confirmed.appointment.preferredDate || '',
+      confirmed.appointment.preferredWindow || '',
+      confirmed.confirmedStartMinutes
+    );
+    return Boolean(info && info.isWithin24Hours);
   }
 
   function syncContactFieldsLockState(isLockedEdit) {
@@ -1399,6 +1509,7 @@
     if (!confirmed || !refs.confirmationSection) return;
 
     schedulerState.viewMode = 'confirmed';
+    refreshModalRecapUI();
     syncStickyFooterUI();
 
     if (refs.calSection) refs.calSection.classList.add('is-hidden');
@@ -1883,6 +1994,18 @@
       );
       selectedSummary.id = 'selected-appointment-banner';
 
+      // Red 24-Hour Edit Cutoff Policy Callout (updates live when customer picks a date/window)
+      const editCutoffNotice = createEl('div', 'calendar-edit-cutoff-notice is-hidden');
+      editCutoffNotice.id = 'calendar-edit-cutoff-notice';
+      editCutoffNotice.setAttribute('role', 'note');
+      const editCutoffIcon = createEl('span', 'calendar-edit-cutoff-icon');
+      editCutoffIcon.append(createAlertIcon(17));
+      const editCutoffBody = createEl('div', 'calendar-edit-cutoff-body');
+      const editCutoffTitle = createEl('strong', 'calendar-edit-cutoff-title', '24-Hour Edit Policy');
+      const editCutoffText = createEl('p', 'calendar-edit-cutoff-text', '');
+      editCutoffBody.append(editCutoffTitle, editCutoffText);
+      editCutoffNotice.append(editCutoffIcon, editCutoffBody);
+
       // Subtle, low-visual-noise Upcoming Bookings line
       const upcomingBox = createEl('div', 'upcoming-bookings-panel');
       const upcomingTitle = createEl(
@@ -1901,6 +2024,7 @@
         monthNavWrap,
         pickerGrid,
         selectedSummary,
+        editCutoffNotice,
         upcomingBox
       );
       calendarMount.append(calSection);
@@ -1921,6 +2045,9 @@
       schedulerState.refs.dateGrid = dateGrid;
       schedulerState.refs.slotGrid = slotGrid;
       schedulerState.refs.selectedSummary = selectedSummary;
+      schedulerState.refs.editCutoffNotice = editCutoffNotice;
+      schedulerState.refs.editCutoffTitle = editCutoffTitle;
+      schedulerState.refs.editCutoffText = editCutoffText;
     }
 
     // 2. Build Confirmation View, Inline Edit & Auto-Adjust Price Panel, and Contact Form
@@ -2338,6 +2465,11 @@
       const postSubmitActions = createEl('div', 'intake-post-actions is-hidden');
       postSubmitActions.id = 'intake-post-actions';
 
+      // Red 24-Hour Edit Cutoff Reminder right above final submit
+      const intakeCutoffNote = createEl('p', 'intake-cutoff-policy-note is-hidden', '');
+      intakeCutoffNote.id = 'intake-cutoff-policy-note';
+      intakeCutoffNote.setAttribute('role', 'note');
+
       // Explicit Form Consent, 18+ Age & Zero-Cookie / Data Deletion Disclosure
       const consentNote = createEl(
         'p',
@@ -2363,6 +2495,7 @@
         honeyWrap,
         statusBanner,
         postSubmitActions,
+        intakeCutoffNote,
         consentNote,
         submitBtn
       );
@@ -2420,6 +2553,7 @@
       schedulerState.refs.honeyInput = honeyInput;
       schedulerState.refs.statusBanner = statusBanner;
       schedulerState.refs.postSubmitActions = postSubmitActions;
+      schedulerState.refs.intakeCutoffNote = intakeCutoffNote;
       schedulerState.refs.submitBtn = submitBtn;
     }
   }
@@ -3070,6 +3204,51 @@
       }
     }
 
+    const { editCutoffNotice, editCutoffTitle, editCutoffText, intakeCutoffNote } = schedulerState.refs;
+    const cutoffInfo =
+      !isCenteredUnavailableDay && activeDateObj && schedulerState.selectedWindow
+        ? getAppointmentCutoffInfo(
+            activeDateObj.date,
+            schedulerState.selectedWindow,
+            chosenSlot?.startMinutes
+          )
+        : null;
+
+    if (editCutoffNotice && editCutoffTitle && editCutoffText) {
+      if (cutoffInfo) {
+        editCutoffNotice.classList.remove('is-hidden');
+        editCutoffNotice.classList.toggle('is-immediate-lock', cutoffInfo.isWithin24Hours);
+        if (isLockedEditMode) {
+          editCutoffTitle.textContent = '24-Hour Edit Cutoff Policy';
+          editCutoffText.textContent = `Online edits lock ${cutoffInfo.cutoffLabel} CT (1 day / 24 hours before ${chosenDateText}). After that, call (318) 564-4360 for changes.`;
+        } else if (cutoffInfo.isWithin24Hours) {
+          editCutoffTitle.textContent = '24-Hour Edit Policy — No Online Edits After Submitting';
+          editCutoffText.textContent = `Because ${chosenDateText} (${chosenSlotText}) is within 24 hours (1 day), you will no longer be able to edit details online once submitted. Review carefully or call (318) 564-4360 for changes.`;
+        } else {
+          editCutoffTitle.textContent = '24-Hour Edit Policy';
+          editCutoffText.textContent = `Per our 24-hour policy, you will no longer be able to edit details online within 1 day (24 hours) of ${chosenDateText} — online edits lock ${cutoffInfo.cutoffLabel} CT (call (318) 564-4360 after that).`;
+        }
+      } else {
+        editCutoffNotice.classList.add('is-hidden');
+        editCutoffNotice.classList.remove('is-immediate-lock');
+        editCutoffText.textContent = '';
+      }
+    }
+
+    if (intakeCutoffNote) {
+      if (cutoffInfo) {
+        intakeCutoffNote.classList.remove('is-hidden');
+        if (cutoffInfo.isWithin24Hours) {
+          intakeCutoffNote.textContent = `24-Hour Edit Policy: ${chosenDateText} (${chosenSlotText}) is within 24 hours (1 day) — you will no longer be able to edit details online once submitted. Call (318) 564-4360 for changes.`;
+        } else {
+          intakeCutoffNote.textContent = `24-Hour Edit Policy: Online detail edits lock ${cutoffInfo.cutoffLabel} CT (1 day / 24 hours before your selected date). Call (318) 564-4360 for changes after that.`;
+        }
+      } else {
+        intakeCutoffNote.classList.add('is-hidden');
+        intakeCutoffNote.textContent = '';
+      }
+    }
+
     syncStickyFooterUI();
   }
 
@@ -3140,6 +3319,14 @@
     schedulerState.pollIntervalId = window.setInterval(() => {
       if (!modalOverlay || !modalOverlay.classList.contains('open')) {
         stopCalendarAutoPoll();
+        return;
+      }
+      if (
+        schedulerState.viewMode === 'editing' &&
+        schedulerState.confirmedSubmission &&
+        isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+      ) {
+        enterConfirmedView();
         return;
       }
       if (
@@ -3228,6 +3415,15 @@
     if (schedulerState.isSubmitting) return;
     const refs = schedulerState.refs;
     if (!refs.firstInput || !refs.lastInput || !refs.phoneInput || !refs.emailInput) return;
+
+    // Guard against cached/stale tabs left open in Edit Mode after crossing the 24-hour cutoff
+    if (
+      schedulerState.confirmedSubmission &&
+      isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+    ) {
+      enterConfirmedView();
+      return;
+    }
 
     // Anti-spam check: if already confirmed and nothing changed in Edit Mode, show Confirmation View
     const currentSnapshotKey = computeCurrentSnapshotKey();
@@ -3472,6 +3668,11 @@
         };
         enterConfirmedView();
       } else {
+        if (result && result.code === 'EDIT_WINDOW_CLOSED_24H' && schedulerState.confirmedSubmission) {
+          schedulerState.confirmedSubmission.serverCutoffLocked = true;
+          enterConfirmedView();
+          return;
+        }
         showIntakeStatus(
           'error',
           'Unable to Submit Estimate Request',
@@ -3612,6 +3813,22 @@
     window.addEventListener('resize', () => {
       if (modalOverlay && modalOverlay.classList.contains('open')) {
         recenterActiveWheelDate(false);
+      }
+    });
+
+    const enforceCutoffLockOnTabResume = () => {
+      if (
+        schedulerState.viewMode === 'editing' &&
+        schedulerState.confirmedSubmission &&
+        isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+      ) {
+        enterConfirmedView();
+      }
+    };
+    window.addEventListener('focus', enforceCutoffLockOnTabResume);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        enforceCutoffLockOnTabResume();
       }
     });
   });
