@@ -105,10 +105,8 @@
         serviceCategory: String(q.serviceCategory || 'residential'),
         serviceType: String(q.serviceType || 'standard'),
         propertyType: String(q.propertyType || ''),
-        scopeMode: String(q.scopeMode || 'full'),
-        specificAreasText: String(q.specificAreasText || ''),
+        scopeMode: 'full',
         serviceDetails: String(q.serviceDetails || ''),
-        specificHours: Number(q.specificHours) || 1,
         bedrooms: Number(q.bedrooms) || 3,
         fullBaths: Number(q.fullBaths) || 2,
         halfBaths: Number(q.halfBaths) || 0,
@@ -125,8 +123,6 @@
           fridge: Number(addons.fridge) || 0,
           fridgeDouble: Number(addons.fridgeDouble) || 0,
           oven: Number(addons.oven) || 0,
-          laundry: Number(addons.laundry) || 0,
-          organizing: Number(addons.organizing) || 0,
           dishes: Number(addons.dishes) || 0,
           windows: Number(addons.windows) || 0,
           powerWashWindows: Number(addons.powerWashWindows) || 0,
@@ -177,7 +173,7 @@
    * Submits an owner Finish-Early action (two-step confirmation) to shorten or release
    * an active cleaning calendar block on the server and synced Google Calendar.
    */
-  async function confirmFinishEarly(token, mode) {
+  async function confirmFinishEarly(token, mode, customEndMinutes = null) {
     if (!token || typeof token !== 'string' || typeof fetch !== 'function') {
       return Object.freeze({
         success: false,
@@ -186,7 +182,15 @@
       });
     }
 
-    const cleanMode = mode === 'release_all' ? 'release_all' : 'now';
+    const cleanMode =
+      mode === 'release_all' ? 'release_all' : mode === 'custom' ? 'custom' : 'now';
+    const requestBody = {
+      token: token.trim(),
+      mode: cleanMode
+    };
+    if (cleanMode === 'custom' && Number.isInteger(Number(customEndMinutes))) {
+      requestBody.customEndMinutes = Number(customEndMinutes);
+    }
 
     try {
       const response = await fetch('/api/finish-early', {
@@ -197,10 +201,7 @@
         },
         credentials: 'same-origin',
         cache: 'no-store',
-        body: JSON.stringify({
-          token: token.trim(),
-          mode: cleanMode
-        })
+        body: JSON.stringify(requestBody)
       });
 
       const result = await response.json().catch(() => ({
@@ -321,7 +322,7 @@
       serviceCategory: state.serviceCategory || 'residential',
       serviceType: state.serviceType || 'standard',
       propertyType: state.propertyType || 'house',
-      scopeMode: state.scopeMode || 'full',
+      scopeMode: 'full',
       frequency: state.frequency || 'weekly',
       pricingModel: 'WEEKLY_ANCHOR_HYBRID_PRICING',
       paymentPolicy: 'NO_ONLINE_PAYMENT_REQUIRED',

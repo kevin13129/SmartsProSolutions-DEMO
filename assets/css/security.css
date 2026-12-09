@@ -963,4 +963,78 @@ body.modal-open { overflow: hidden; }
   }
 }
 
+/* Interior Windows whole-home toggle button (scales with square footage) */
+.addon-toggle-btn {
+  padding: 0.48rem 0.95rem;
+  min-width: 84px;
+  border-radius: 10px;
+  border: 1.5px solid #CBD5E1;
+  background: #FFFFFF;
+  color: var(--navy-dark);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+.addon-toggle-btn:hover {
+  border-color: var(--blue-primary);
+  background: #EFF6FF;
+  color: var(--blue-primary);
+}
+.addon-toggle-btn.active {
+  border-color: var(--green-dark);
+  background: var(--green-primary);
+  color: #FFFFFF;
+}
+.addon-toggle-btn:focus-visible {
+  outline: 2px solid var(--blue-primary);
+  outline-offset: 2px;
+}
+
+/* Finish-Early Custom Completion Time Picker */
+.finish-early-custom-panel {
+  background: #F8FAFC;
+  border: 1px solid #CBD5E1;
+  border-radius: 10px;
+  padding: 0.85rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.finish-early-custom-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--navy-dark);
+}
+.finish-early-custom-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: stretch;
+}
+.finish-early-select {
+  flex: 1 1 180px;
+  min-height: 42px;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  border: 1.5px solid #CBD5E1;
+  background: #FFFFFF;
+  color: var(--navy-dark);
+  font-family: inherit;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+.finish-early-select:focus {
+  outline: none;
+  border-color: var(--blue-primary);
+  box-shadow: 0 0 0 3px rgba(0, 102, 204, 0.14);
+}
+.finish-early-custom-row .btn {
+  flex: 1 1 180px;
+  width: auto;
+}
+
+
 

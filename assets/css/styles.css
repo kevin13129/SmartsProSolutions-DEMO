@@ -1230,32 +1230,73 @@ button, input, select, textarea {
   will-change: transform, opacity;
 }
 
-/* Calculator Section ("Instant Transparent Pricing") Ambient Aura Lights */
+/* Calculator Section ("Instant Transparent Pricing") Ambient Soft Glowing Lights */
+.calculator-section .aura-orb {
+  filter: blur(62px);
+  transition: opacity 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 .aura-orb-sapphire {
-  width: 680px;
-  height: 680px;
-  top: -140px;
-  left: -160px;
-  background: radial-gradient(circle, rgba(0, 102, 204, 0.20) 0%, rgba(0, 180, 216, 0.10) 44%, transparent 72%);
-  animation: auraDriftPrimary 16s ease-in-out infinite alternate;
+  width: 720px;
+  height: 720px;
+  top: -150px;
+  left: -140px;
+  background: radial-gradient(circle, rgba(0, 102, 204, 0.28) 0%, rgba(0, 180, 216, 0.16) 44%, transparent 72%);
+  animation: auraDriftPrimary 14s ease-in-out infinite alternate;
 }
 
 .aura-orb-emerald {
-  width: 640px;
-  height: 640px;
-  top: 14%;
-  right: -150px;
-  background: radial-gradient(circle, rgba(94, 177, 51, 0.18) 0%, rgba(0, 180, 216, 0.09) 46%, transparent 72%);
-  animation: auraDriftSecondary 19s ease-in-out infinite alternate;
+  width: 680px;
+  height: 680px;
+  top: 10%;
+  right: -140px;
+  background: radial-gradient(circle, rgba(94, 177, 51, 0.25) 0%, rgba(0, 180, 216, 0.14) 46%, transparent 72%);
+  animation: auraDriftSecondary 17s ease-in-out infinite alternate;
 }
 
 .aura-orb-cyan {
-  width: 560px;
-  height: 560px;
-  bottom: -120px;
-  left: 20%;
-  background: radial-gradient(circle, rgba(0, 180, 216, 0.15) 0%, rgba(0, 102, 204, 0.06) 48%, transparent 72%);
-  animation: auraDriftPrimary 21s ease-in-out infinite alternate-reverse;
+  width: 620px;
+  height: 620px;
+  bottom: -140px;
+  left: 22%;
+  background: radial-gradient(circle, rgba(0, 180, 216, 0.24) 0%, rgba(0, 102, 204, 0.10) 48%, transparent 72%);
+  animation: auraDriftTertiary 19s ease-in-out infinite alternate;
+}
+
+/* Reactive Ambient Glow Shifts as Customers Choose Options & Advance Steps */
+.calculator-section.calc-aura-step-2 .aura-orb-cyan {
+  opacity: 1;
+}
+.calculator-section.calc-aura-step-3 .aura-orb-sapphire {
+  opacity: 0.95;
+}
+.calculator-section.calc-aura-step-4 .aura-orb-emerald {
+  opacity: 1;
+}
+.calculator-section.calc-aura-step-5 .aura-orb-emerald,
+.calculator-section.calc-aura-step-5 .aura-orb-cyan {
+  opacity: 1;
+}
+
+.calculator-section.calc-aura-pulse .aura-orb-sapphire,
+.calculator-section.calc-aura-pulse .aura-orb-emerald,
+.calculator-section.calc-aura-pulse .aura-orb-cyan {
+  animation-duration: 9s;
+}
+
+.calculator-section.calc-aura-pulse .calc-wizard-shell {
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.98) inset,
+    0 24px 52px -12px rgba(11, 37, 69, 0.14),
+    0 0 46px rgba(0, 180, 216, 0.18),
+    0 0 22px rgba(94, 177, 51, 0.12);
+}
+
+.calculator-section.calc-aura-pulse .quote-summary-card {
+  box-shadow:
+    0 22px 48px -12px rgba(11, 37, 69, 0.18),
+    0 0 42px rgba(94, 177, 51, 0.16),
+    0 0 20px rgba(0, 180, 216, 0.14);
 }
 
 /* Services Section Ambient Aura Lights */
@@ -1348,13 +1389,21 @@ button, input, select, textarea {
 }
 
 @keyframes auraDriftPrimary {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(28px, 18px, 0) scale(1.06); }
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.78; }
+  50% { transform: translate3d(24px, 14px, 0) scale(1.07); opacity: 0.96; }
+  100% { transform: translate3d(42px, 24px, 0) scale(1.11); opacity: 0.84; }
 }
 
 @keyframes auraDriftSecondary {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(-24px, -20px, 0) scale(1.05); }
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.76; }
+  50% { transform: translate3d(-22px, 16px, 0) scale(1.08); opacity: 0.95; }
+  100% { transform: translate3d(-38px, -24px, 0) scale(1.1); opacity: 0.82; }
+}
+
+@keyframes auraDriftTertiary {
+  0% { transform: translate3d(0, 0, 0) scale(0.98); opacity: 0.72; }
+  50% { transform: translate3d(26px, -18px, 0) scale(1.09); opacity: 0.94; }
+  100% { transform: translate3d(-20px, -26px, 0) scale(1.04); opacity: 0.78; }
 }
 
 /* ==========================================================================
@@ -5928,3 +5977,181 @@ html.js-ready .reveal-on-scroll.is-visible {
   outline: 3px solid var(--blue-vibrant);
   outline-offset: 3px;
 }
+
+/* ==========================================================================
+   SLEEK INTERACTIVE UI ANIMATIONS & AMBIENT POLISH
+   ========================================================================== */
+.calc-wizard-shell,
+.quote-summary-card {
+  transition: box-shadow 0.45s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease, transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.calc-wizard-shell:focus-within {
+  box-shadow:
+    0 1px 0 0 rgba(255, 255, 255, 0.98) inset,
+    0 24px 50px -14px rgba(11, 37, 69, 0.14),
+    0 0 42px rgba(0, 102, 204, 0.14),
+    0 0 24px rgba(0, 180, 216, 0.12);
+}
+
+.calc-wizard-progress-fill {
+  position: relative;
+  overflow: hidden;
+}
+
+.calc-wizard-progress-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.45) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: progressShimmer 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes progressShimmer {
+  0% { transform: translateX(-100%); }
+  65%, 100% { transform: translateX(130%); }
+}
+
+/* Tactile micro-interactions on interactive estimate options & site cards */
+.service-card-option,
+.scope-mode-btn,
+.property-type-btn,
+.addinfo-check-option,
+.freq-card-option,
+.addon-card-item {
+  transition:
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.2s ease,
+    background-color 0.2s ease;
+}
+
+.service-card-option:hover,
+.scope-mode-btn:hover,
+.property-type-btn:hover,
+.addinfo-check-option:hover,
+.freq-card-option:hover,
+.addon-card-item:hover {
+  transform: translateY(-2px);
+}
+
+.service-card-option.active,
+.scope-mode-btn.active,
+.property-type-btn.active,
+.addinfo-check-option.active,
+.freq-card-option.active,
+.addon-card-item.has-quantity {
+  box-shadow:
+    0 10px 24px -10px rgba(0, 102, 204, 0.24),
+    0 0 18px rgba(0, 180, 216, 0.14);
+}
+
+.service-card-option:active,
+.scope-mode-btn:active,
+.property-type-btn:active,
+.addinfo-check-option:active,
+.freq-card-option:active,
+.stepper-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Smooth icon nudge on primary CTA hover */
+.btn svg {
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-primary:hover svg,
+.btn-green:hover svg {
+  transform: translateX(3px);
+}
+
+.wizard-nav-btn#btn-wizard-prev:hover:not(:disabled) svg {
+  transform: translateX(-3px);
+}
+
+/* Site-wide subtle card lift & glow on hover */
+.brand-strip-item,
+.why-card,
+.contact-card,
+.commercial-pillar-card,
+.gbp-profile-card {
+  transition:
+    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.22s ease;
+}
+
+.brand-strip-item:hover,
+.why-card:hover,
+.contact-card:hover,
+.commercial-pillar-card:hover {
+  transform: translateY(-4px);
+}
+
+/* Gentle breathing pulse on live estimate pill */
+.quote-live-pill {
+  position: relative;
+  animation: livePillGlow 3.2s ease-in-out infinite;
+}
+
+@keyframes livePillGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(163, 230, 53, 0.26); }
+  50% { box-shadow: 0 0 14px 2px rgba(163, 230, 53, 0.42); }
+}
+
+/* Dynamic Early-Opening Calendar Slot Accent (30-min Finish-Early Buffer) */
+.calendar-slot-btn.is-early-opening {
+  border-color: rgba(94, 177, 51, 0.65);
+  background: linear-gradient(135deg, #F0FDF4 0%, #FFFFFF 100%);
+  box-shadow: 0 6px 16px -8px rgba(94, 177, 51, 0.32);
+}
+
+.calendar-slot-btn.is-early-opening .cal-slot-status {
+  color: var(--green-dark);
+  font-weight: 700;
+}
+
+.calendar-slot-btn.is-early-opening.active {
+  background: linear-gradient(135deg, var(--green-dark) 0%, var(--green-primary) 100%);
+  border-color: var(--green-primary);
+}
+
+.calendar-slot-btn.is-early-opening.active .cal-slot-status {
+  color: #ECFCCB;
+}
+
+/* Respect user reduced-motion preferences cleanly */
+@media (prefers-reduced-motion: reduce) {
+  .aura-orb,
+  .calc-wizard-progress-fill::after,
+  .quote-live-pill,
+  .calc-step-card.is-active-step,
+  .service-feature-card.card-filtering-in,
+  .wizard-validation-banner,
+  .wizard-field-missing {
+    animation: none !important;
+  }
+
+  html.js-ready .reveal-on-scroll {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+
+  .service-card-option,
+  .scope-mode-btn,
+  .property-type-btn,
+  .addinfo-check-option,
+  .freq-card-option,
+  .addon-card-item,
+  .brand-strip-item,
+  .why-card,
+  .contact-card,
+  .commercial-pillar-card,
+  .btn svg {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+

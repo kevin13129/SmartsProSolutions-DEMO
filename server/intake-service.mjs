@@ -12,7 +12,7 @@ import { resolveMx } from 'node:dns/promises';
  * - Fail-closed automated email + matched-duration RFC 5545 .ics calendar dispatch + Finish-Early & Update token workflows
  */
 
-export const PRICING_RULES_VERSION = '2026-11-weekly-anchor-hybrid-v2';
+export const PRICING_RULES_VERSION = '2026-12-weekly-anchor-sqft-addons-v3';
 export const MAX_BODY_BYTES = 16 * 1024; // 16 KiB limit per SECURITY-ROADMAP.md
 export const BUSINESS_TIMEZONE = 'America/Chicago';
 export const DEFAULT_OWNER_EMAIL = 'smartsprosolutions@gmail.com';
@@ -22,9 +22,16 @@ export const BUSINESS_CLOSE_MINUTES = 16 * 60 + 30; // 4:30 PM
 export const FULL_DAY_MINUTES = BUSINESS_CLOSE_MINUTES - BUSINESS_OPEN_MINUTES; // 8.5 hours
 export const OVERNIGHT_OPEN_MINUTES = 18 * 60; // 6:00 PM
 export const OVERNIGHT_CLOSE_MINUTES = 27 * 60; // 3:00 AM (+1 day)
+export const SAME_DAY_LEAD_MINUTES = 120; // Standard cold same-day bookings require 2 hours notice in Central Time
+export const FINISH_EARLY_BUFFER_MINUTES = 30; // Automatic 30-min owner heads-up / travel buffer after Finish-Early
+export const DYNAMIC_EARLY_OPEN_DURATION_MINUTES = 180; // 3-hour dynamic window opened after Finish-Early + 30-min buffer
+export const FLEXIBLE_WINDOW_POLICY_TEXT =
+  'All scheduled appointment time blocks are flexible workload windows, not fixed-hour reservations—crews finishing early may depart early to open remaining calendar time.';
 export const MAX_UPDATES_PER_BOOKING = 5;
 export const CALENDAR_AVAILABILITY_RATE_LIMIT_MAX = 60;
 export const CALENDAR_AVAILABILITY_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+export const FINISH_EARLY_OWNER_RATE_LIMIT_MAX = 30;
+export const FINISH_EARLY_BAD_TOKEN_RATE_LIMIT_MAX = 10;
 const CALENDAR_SYNC_CACHE_TTL_MS = 15 * 1000;
 const MAX_REMOTE_BUSY_INTERVALS = 500;
 const MAX_TRACKED_BUCKETS = 500;
@@ -139,6 +146,30 @@ export const ARRIVAL_WINDOWS = Object.freeze([
   })
 ]);
 
+export function buildDynamicEarlyWindowSpec(startMinutes, endMinutes) {
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const startHour = Math.floor(startMinutes / 60);
+  const startMinute = startMinutes % 60;
+  const endHour = Math.floor(endMinutes / 60);
+  const endMinute = endMinutes % 60;
+  const id = `${pad2(startHour)}:${pad2(startMinute)}-${pad2(endHour)}:${pad2(endMinute)}`;
+  const shortLabel = `${formatMinutesAsTime(startMinutes)} – ${formatMinutesAsTime(endMinutes)}`;
+  return Object.freeze({
+    id,
+    label: `Early Opening (${shortLabel})`,
+    shortLabel,
+    startHour,
+    startMinute,
+    endHour,
+    endMinute,
+    endDayOffset: 0,
+    startMinutes,
+    endMinutes,
+    isOvernight: false,
+    isEarlyOpening: true
+  });
+}
+
 export const OVERNIGHT_ARRIVAL_WINDOWS = Object.freeze([
   Object.freeze({
     id: '18:00-22:00',
@@ -187,12 +218,6 @@ function roundMoney(value) {
 
 const SERVER_PRICING_CONFIG = Object.freeze({
   minimumJobCharge: 50,
-  specificAreas: Object.freeze({
-    minHours: 1,
-    maxHours: 6,
-    baseOneHourFlatRate: 50,
-    extraHourRate: 50
-  }),
   hourlyRates: Object.freeze({
     standard: 50,
     deep: 60,
@@ -219,23 +244,30 @@ const SERVER_PRICING_CONFIG = Object.freeze({
   scheduleSurcharges: Object.freeze({
     weekly: Object.freeze({ flatMin: 0, pct: 0 }),
     turnover: Object.freeze({ flatMin: 0, pct: 0 }),
-    biweekly: Object.freeze({ flatMin: 30, pct: 0.12 }),
-    monthly: Object.freeze({ flatMin: 50, pct: 0.20 }),
-    onetime: Object.freeze({ flatMin: 65, pct: 0.26 }),
+    biweekly: Object.freeze({ flatMin: 30, pct: 0.15 }),
+    monthly: Object.freeze({ flatMin: 55, pct: 0.25 }),
+    onetime: Object.freeze({ flatMin: 70, pct: 0.30 }),
     overnight: Object.freeze({ flatMin: 85, pct: 0.30 })
   }),
   addons: Object.freeze({
     fridge: 54.99,
     fridgeDouble: 64.99,
     oven: 61.88,
-    laundry: 48.98,
-    organizing: 29.60,
     dishes: 24.78,
-    windows: 8,
+    windows: 35,
     powerWashWindows: 25,
     pets: 35
   })
 });
+
+export function getSqftScaleFactor(sqft) {
+  const numericSqft = Math.max(400, Math.min(6000, Number(sqft) || 1000));
+  return 1 + (Math.max(0, numericSqft - 1000) / 500) * 0.25;
+}
+
+export function calculateSqftScaledAddonPrice(baseRate, sqft) {
+  return Math.round((Number(baseRate) || 0) * getSqftScaleFactor(sqft));
+}
 
 export function calculateFrequencySurcharge(basePrice, frequency) {
   const rule = SERVER_PRICING_CONFIG.scheduleSurcharges[frequency];
@@ -247,7 +279,7 @@ export function calculateFrequencySurcharge(basePrice, frequency) {
 
 const ALLOWED_SERVICE_CATEGORIES = new Set(['residential', 'commercial', 'moveinout', 'airbnb']);
 const ALLOWED_SERVICE_TYPES = new Set(['standard', 'deep', 'moveinout', 'airbnb', 'commercial']);
-const ALLOWED_SCOPE_MODES = new Set(['full', 'specific']);
+const ALLOWED_SCOPE_MODES = new Set(['full']);
 const ALLOWED_PROPERTY_TYPES = new Set(['', 'House', 'Apartment', 'Condo', 'Townhome']);
 const ALLOWED_FREQUENCIES = new Set(['weekly', 'biweekly', 'turnover', 'monthly', 'onetime', 'overnight']);
 const ALLOWED_PETS = new Set(['', 'yes', 'no']);
@@ -298,7 +330,6 @@ const SERVICE_DISPLAY_LABELS = Object.freeze({
   deep: 'Residential Deep Clean',
   moveinout: 'Move-In / Move-Out Clean',
   airbnb: 'Airbnb / STR Turnover',
-  specific: 'Specific Areas (Priority Focus)',
   commercial: 'Commercial & Offices (Walkthrough & Custom Bid)'
 });
 
@@ -1056,7 +1087,6 @@ export function calculateAuthoritativeQuote(quoteInput) {
       pricingRulesVersion: PRICING_RULES_VERSION,
       pricingModel: 'WEEKLY_ANCHOR_HYBRID_PRICING',
       isCommercial: true,
-      isSpecificAreas: false,
       customQuoteAtWalkthrough: true,
       priceDisplay: 'Custom Quote at Walkthrough',
       hourlyRate,
@@ -1075,7 +1105,6 @@ export function calculateAuthoritativeQuote(quoteInput) {
     });
   }
 
-  const isSpecificAreas = !isCommercial && quoteInput.scopeMode === 'specific';
   const effectiveServiceType =
     serviceCategory === 'moveinout'
       ? 'moveinout'
@@ -1102,11 +1131,6 @@ export function calculateAuthoritativeQuote(quoteInput) {
   const basePrice = Math.max(cfg.minimumJobCharge, rawPrice);
   const frequencySurcharge = frequency === 'overnight' ? 0 : calculateFrequencySurcharge(basePrice, frequency);
 
-  const specificAddonHours = isSpecificAreas
-    ? Math.min(cfg.specificAreas.maxHours, Math.max(cfg.specificAreas.minHours, quoteInput.specificHours))
-    : 0;
-  const specificAddonPrice = specificAddonHours * cfg.specificAreas.extraHourRate;
-
   const hasPets = quoteInput.additionalInfo?.hasPets || '';
   const addons = quoteInput.addons || {};
   const petsAddonCount =
@@ -1121,32 +1145,32 @@ export function calculateAuthoritativeQuote(quoteInput) {
   const fridgeCount = Number(addons.fridge) || 0;
   const fridgeDoubleCount = Number(addons.fridgeDouble) || 0;
   const ovenCount = Number(addons.oven) || 0;
-  const laundryCount = Number(addons.laundry) || 0;
-  const organizingCount = Number(addons.organizing) || 0;
   const dishesCount = Number(addons.dishes) || 0;
-  const windowsCount = Number(addons.windows) || 0;
+  const windowsCount = Number(addons.windows) > 0 ? 1 : 0;
   const powerWashWindowsCount = Number(addons.powerWashWindows) || 0;
+
+  const sqftScale = getSqftScaleFactor(quoteInput.sqft);
+  const windowsUnitPrice = calculateSqftScaledAddonPrice(cfg.addons.windows, quoteInput.sqft);
+  const petsUnitPrice = calculateSqftScaledAddonPrice(cfg.addons.pets, quoteInput.sqft);
+  const windowsHours = Math.round(0.5 * sqftScale * 4) / 4;
+  const petsHours = Math.round(0.25 * sqftScale * 4) / 4;
 
   const addonsTotal = roundMoney(
     fridgeCount * cfg.addons.fridge +
     fridgeDoubleCount * cfg.addons.fridgeDouble +
     ovenCount * cfg.addons.oven +
-    laundryCount * cfg.addons.laundry +
-    organizingCount * cfg.addons.organizing +
     dishesCount * cfg.addons.dishes +
-    windowsCount * cfg.addons.windows +
+    windowsCount * windowsUnitPrice +
     powerWashWindowsCount * cfg.addons.powerWashWindows +
-    petsAddonCount * cfg.addons.pets +
-    specificAddonPrice
+    petsAddonCount * petsUnitPrice
   );
 
   const addonHours = Number((
-    (fridgeCount + fridgeDoubleCount + ovenCount + laundryCount + organizingCount) * 0.5 +
+    (fridgeCount + fridgeDoubleCount + ovenCount) * 0.5 +
     dishesCount * 0.25 +
-    windowsCount * 0.1 +
+    windowsCount * windowsHours +
     powerWashWindowsCount * 0.25 +
-    petsAddonCount * 0.25 +
-    specificAddonHours
+    petsAddonCount * petsHours
   ).toFixed(2));
   const totalEstimatedHours = Number((estimatedHours + addonHours).toFixed(2));
   const durationMinutes = Math.max(60, Math.round(totalEstimatedHours * 60));
@@ -1157,9 +1181,9 @@ export function calculateAuthoritativeQuote(quoteInput) {
     pricingRulesVersion: PRICING_RULES_VERSION,
     pricingModel: 'WEEKLY_ANCHOR_HYBRID_PRICING',
     isCommercial: false,
-    isSpecificAreas,
-    specificAddonHours,
-    specificAddonPrice,
+    sqftScale: Number(sqftScale.toFixed(2)),
+    windowsUnitPrice,
+    petsUnitPrice,
     hourlyRate,
     estimatedHours,
     addonHours,
@@ -1180,7 +1204,10 @@ export function calculateAuthoritativeQuote(quoteInput) {
  * Validates and normalizes the incoming estimate & appointment request payload.
  * Never echoes untrusted input in error messages.
  */
-export function validateEstimateRequest(payload, { now = new Date() } = {}) {
+export function validateEstimateRequest(
+  payload,
+  { now = new Date(), extraDaytimeWindows = [], earlyReleaseOpening = null } = {}
+) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, status: 400, code: 'INVALID_PAYLOAD', error: 'Request body must be a JSON object.' };
   }
@@ -1328,8 +1355,6 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     'serviceType',
     'propertyType',
     'scopeMode',
-    'specificAreasText',
-    'specificHours',
     'serviceDetails',
     'bedrooms',
     'fullBaths',
@@ -1410,15 +1435,16 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     return { ok: false, status: 400, code: 'INVALID_CALENDAR_DATE', error: 'Selected date is not a valid calendar date.' };
   }
 
-  const todayIso = getBusinessTodayIso(now);
-  const minDateIso = addDaysToIsoDate(todayIso, 1);
+  const businessNow = getBusinessTimeParts(now);
+  const todayIso = businessNow.isoDate;
+  const minDateIso = todayIso;
   const maxDateIso = getEndOfNextCalendarMonthIso(todayIso);
   if (preferredDate < minDateIso || preferredDate > maxDateIso) {
     return {
       ok: false,
       status: 400,
       code: 'DATE_OUT_OF_RANGE',
-      error: 'Appointments can only be scheduled within the current month and next calendar month.'
+      error: 'Appointments can only be scheduled for today (with 2-hour notice) through the end of next calendar month.'
     };
   }
 
@@ -1445,9 +1471,11 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
   }
 
   const isCommercialOvernight = serviceCategory === 'commercial' && frequency === 'overnight';
+  const validExtraDaytime = Array.isArray(extraDaytimeWindows) ? extraDaytimeWindows : [];
   const windowObj = isCommercialOvernight
     ? OVERNIGHT_ARRIVAL_WINDOWS.find((w) => w.id === preferredWindow)
-    : ARRIVAL_WINDOWS.find((w) => w.id === preferredWindow);
+    : ARRIVAL_WINDOWS.find((w) => w.id === preferredWindow) ||
+      validExtraDaytime.find((w) => w && w.id === preferredWindow);
   if (!windowObj) {
     return {
       ok: false,
@@ -1459,6 +1487,28 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     };
   }
 
+  const usesFinishEarlyBuffer = Boolean(
+    preferredDate === todayIso &&
+      !isCommercialOvernight &&
+      earlyReleaseOpening &&
+      earlyReleaseOpening.date === todayIso &&
+      windowObj.startMinutes >= earlyReleaseOpening.nextBookableStartMinutes
+  );
+  const requiredLeadMinutes = usesFinishEarlyBuffer
+    ? FINISH_EARLY_BUFFER_MINUTES
+    : SAME_DAY_LEAD_MINUTES;
+
+  if (preferredDate === todayIso && businessNow.totalMinutes > windowObj.startMinutes - requiredLeadMinutes) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'SAME_DAY_CUTOFF',
+      error: usesFinishEarlyBuffer
+        ? 'That early-opening slot is now within our 30-minute crew heads-up buffer. Please choose a later open window or an upcoming weekday.'
+        : 'That same-day time window has passed our 2-hour Central Time notice cutoff. Please choose a later open window or an upcoming weekday.'
+    };
+  }
+
   const isIntInRange = (val, min, max) =>
      typeof val === 'number' && Number.isInteger(val) && val >= min && val <= max;
 
@@ -1467,8 +1517,6 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
   const halfBaths = quote.halfBaths ?? 1;
   const extraLivingRooms = quote.extraLivingRooms ?? 0;
   const sqft = quote.sqft ?? 1800;
-  const specificHours = quote.specificHours ?? 1;
-  const specificAreasText = typeof quote.specificAreasText === 'string' ? quote.specificAreasText.trim() : '';
   const serviceDetails =
     quote.serviceDetails === undefined || quote.serviceDetails === null
       ? ''
@@ -1481,35 +1529,9 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     !isIntInRange(fullBaths, 1, 8) ||
     !isIntInRange(halfBaths, 0, 6) ||
     !isIntInRange(extraLivingRooms, 0, 4) ||
-    !isIntInRange(sqft, 400, 6000) ||
-    !isIntInRange(specificHours, 1, 6)
+    !isIntInRange(sqft, 400, 6000)
   ) {
     return { ok: false, status: 400, code: 'INVALID_PROPERTY_BOUNDS', error: 'Property dimensions are outside supported bounds.' };
-  }
-
-  if (
-    specificAreasText.length > 180 ||
-    containsControlChars(specificAreasText, false) ||
-    /[<>]/.test(specificAreasText)
-  ) {
-    return { ok: false, status: 400, code: 'INVALID_SPECIFIC_AREAS', error: 'Specific areas description is invalid.' };
-  }
-
-  if (containsPhishingOrUrlLinks(specificAreasText)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'PHISHING_LINK_REJECTED',
-      error: 'For security and anti-phishing protection, website links and URLs are not permitted in contact or note fields.'
-    };
-  }
-
-  if (looksLikePaymentCard(specificAreasText)) {
-    return { ok: false, status: 400, code: 'SENSITIVE_DATA_REJECTED', error: 'Please do not include credit card or payment card numbers in your request.' };
-  }
-
-  if (serviceCategory !== 'commercial' && scopeMode === 'specific' && specificAreasText.length === 0) {
-    return { ok: false, status: 400, code: 'MISSING_SPECIFIC_AREAS', error: 'Please specify which areas you want cleaned.' };
   }
 
   if (
@@ -1565,8 +1587,6 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     'fridge',
     'fridgeDouble',
     'oven',
-    'laundry',
-    'organizing',
     'dishes',
     'windows',
     'powerWashWindows',
@@ -1578,8 +1598,6 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
   const fridgeCount = rawAddons.fridge ?? 0;
   const fridgeDoubleCount = rawAddons.fridgeDouble ?? 0;
   const ovenCount = rawAddons.oven ?? 0;
-  const laundryCount = rawAddons.laundry ?? 0;
-  const organizingCount = rawAddons.organizing ?? 0;
   const dishesCount = rawAddons.dishes ?? 0;
   const windowsCount = rawAddons.windows ?? 0;
   const powerWashWindowsCount = rawAddons.powerWashWindows ?? 0;
@@ -1589,10 +1607,8 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     !isIntInRange(fridgeCount, 0, 5) ||
     !isIntInRange(fridgeDoubleCount, 0, 5) ||
     !isIntInRange(ovenCount, 0, 5) ||
-    !isIntInRange(laundryCount, 0, 5) ||
-    !isIntInRange(organizingCount, 0, 5) ||
     !isIntInRange(dishesCount, 0, 5) ||
-    !isIntInRange(windowsCount, 0, 30) ||
+    !isIntInRange(windowsCount, 0, 1) ||
     !isIntInRange(powerWashWindowsCount, 0, 30) ||
     !isIntInRange(petsCount, 0, 5)
   ) {
@@ -1604,8 +1620,6 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     serviceType,
     propertyType,
     scopeMode,
-    specificAreasText,
-    specificHours,
     serviceDetails,
     bedrooms,
     fullBaths,
@@ -1618,8 +1632,6 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
       fridge: fridgeCount,
       fridgeDouble: fridgeDoubleCount,
       oven: ovenCount,
-      laundry: laundryCount,
-      organizing: organizingCount,
       dishes: dishesCount,
       windows: windowsCount,
       powerWashWindows: powerWashWindowsCount,
@@ -1759,7 +1771,6 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
       ? '[TENTATIVE OVERNIGHT] '
       : '';
   const summary = `${summaryPrefix}Smarts Pro Cleaning: ${customer.fullName} (${serviceLabel}) [${referenceCode}]`;
-  const specificAddonHours = calculation.isSpecificAreas ? Math.max(1, Number(quote.specificHours) || 1) : 0;
   const scheduleSurcharge = Number(calculation.frequencySurcharge || 0);
   const descriptionLines = [
     `Reference ID: ${referenceCode}`,
@@ -1773,9 +1784,6 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
     `Service: ${serviceLabel}`,
     ...(quote.serviceCategory !== 'commercial' && quote.extraLivingRooms > 0
       ? [`Extra Living Rooms: ${quote.extraLivingRooms}`]
-      : []),
-    ...(calculation.isSpecificAreas
-      ? [`Specific Areas Add-On: Level ${specificAddonHours} (+$${(specificAddonHours * 50).toFixed(2)}) — ${quote.specificAreasText}`]
       : []),
     ...(quote.serviceDetails ? [`Details Needed: ${quote.serviceDetails}`] : []),
     `Scheduled Window: ${startLabel} – ${endLabel}${endDayOffset > 0 ? ' (Next Morning)' : ''}`,
@@ -1835,12 +1843,7 @@ function buildUpdateTokenSnapshot(validatedRecord) {
   return {
     cat: quote.serviceCategory || 'residential',
     type: quote.serviceType || 'standard',
-    mode: quote.scopeMode || 'full',
-    sh: quote.specificHours || 1,
-    saTxt:
-      quote.scopeMode === 'specific'
-        ? String(quote.specificAreasText || '').trim().slice(0, 80)
-        : '',
+    mode: 'full',
     beds: quote.bedrooms ?? 3,
     fb: quote.fullBaths ?? 2,
     hb: quote.halfBaths ?? 1,
@@ -1854,8 +1857,6 @@ function buildUpdateTokenSnapshot(validatedRecord) {
     fr: addons.fridge || 0,
     fr2: addons.fridgeDouble || 0,
     ov: addons.oven || 0,
-    ln: addons.laundry || 0,
-    org: addons.organizing || 0,
     dsh: addons.dishes || 0,
     win: addons.windows || 0,
     pww: addons.powerWashWindows || 0,
@@ -1876,7 +1877,7 @@ function enforceNoDowngradeOnUpdate(verifiedUpdate, record) {
       ok: false,
       code: 'DOWNGRADE_NOT_PERMITTED',
       message:
-        'Online edits can only add extra items or Priority Focus levels to your confirmed appointment. To remove items or reduce your service scope, please call (318) 564-4360.'
+        'Online edits can only add extra items or notes to your confirmed appointment. To remove items or reduce your service scope, please call (318) 564-4360.'
     };
   }
 
@@ -1898,7 +1899,7 @@ function enforceNoDowngradeOnUpdate(verifiedUpdate, record) {
       ok: false,
       code: 'DOWNGRADE_NOT_PERMITTED',
       message:
-        'Your confirmed base service tier, size, and schedule frequency are locked. You can add custom add-ons, Specific Areas Priority Focus, or pet detailing online, or call (318) 564-4360 to change your base service.'
+        'Your confirmed base service tier, size, and schedule frequency are locked. You can add custom add-ons or pet detailing online, or call (318) 564-4360 to change your base service.'
     };
   }
 
@@ -1914,7 +1915,7 @@ function enforceNoDowngradeOnUpdate(verifiedUpdate, record) {
         ok: false,
         code: 'DOWNGRADE_NOT_PERMITTED',
         message:
-          'Your confirmed home size (bedrooms, bathrooms, extra living rooms, and square footage) is locked once booked. You can add custom add-ons, Specific Areas Priority Focus (+$50/level), or pet detailing online, or call (318) 564-4360 to change your base property size.'
+          'Your confirmed home size (bedrooms, bathrooms, extra living rooms, and square footage) is locked once booked. You can add custom add-ons or pet detailing online, or call (318) 564-4360 to change your base property size.'
       };
     }
 
@@ -1922,8 +1923,6 @@ function enforceNoDowngradeOnUpdate(verifiedUpdate, record) {
       Number(addons.fridge || 0) < Number(snap.fr || 0) ||
       Number(addons.fridgeDouble || 0) < Number(snap.fr2 || 0) ||
       Number(addons.oven || 0) < Number(snap.ov || 0) ||
-      Number(addons.laundry || 0) < Number(snap.ln || 0) ||
-      Number(addons.organizing || 0) < Number(snap.org || 0) ||
       Number(addons.dishes || 0) < Number(snap.dsh || 0) ||
       Number(addons.windows || 0) < Number(snap.win || 0) ||
       Number(addons.powerWashWindows || 0) < Number(snap.pww || 0)
@@ -1943,17 +1942,6 @@ function enforceNoDowngradeOnUpdate(verifiedUpdate, record) {
         message:
           'Confirmed Pet Hair & Detailing cannot be removed online. Please call (318) 564-4360 if you need to adjust your base household details.'
       };
-    }
-
-    if (snap.mode === 'specific') {
-      if (q.scopeMode !== 'specific' || Number(q.specificHours || 1) < Number(snap.sh || 1)) {
-        return {
-          ok: false,
-          code: 'DOWNGRADE_NOT_PERMITTED',
-          message:
-            'Confirmed Specific Areas Add-On levels cannot be reduced or removed online. You can add additional levels online, or call (318) 564-4360 for reductions.'
-        };
-      }
     }
   }
 
@@ -1975,14 +1963,23 @@ function computeBookingChangeItems(prevSnap, validatedRecord) {
   const addInfo = quote.additionalInfo || {};
   const cfgAddons = SERVER_PRICING_CONFIG.addons;
 
+  const windowsUnitPrice =
+    Number(calculation.windowsUnitPrice) || calculateSqftScaledAddonPrice(cfgAddons.windows, quote.sqft);
+  const petsUnitPrice =
+    Number(calculation.petsUnitPrice) || calculateSqftScaledAddonPrice(cfgAddons.pets, quote.sqft);
+
   const addonMetaList = [
     { key: 'fridge', snapKey: 'fr', label: 'Single Fridge Cleaning', rateLabel: 'from $54.99/ea', unitPrice: cfgAddons.fridge },
     { key: 'fridgeDouble', snapKey: 'fr2', label: 'Double Fridge Cleaning', rateLabel: 'from $64.99/ea', unitPrice: cfgAddons.fridgeDouble },
     { key: 'oven', snapKey: 'ov', label: 'Inside Oven Cleaning', rateLabel: 'from $61.88/ea', unitPrice: cfgAddons.oven },
-    { key: 'laundry', snapKey: 'ln', label: 'Laundry (Wash, dry, and fold)', rateLabel: 'from $48.98/load', unitPrice: cfgAddons.laundry },
-    { key: 'organizing', snapKey: 'org', label: 'Organizing per Area', rateLabel: 'from $29.60/area', unitPrice: cfgAddons.organizing },
     { key: 'dishes', snapKey: 'dsh', label: 'Dishes Cleaning', rateLabel: 'from $24.78/ea', unitPrice: cfgAddons.dishes },
-    { key: 'windows', snapKey: 'win', label: 'Window Cleaning', rateLabel: 'from $8/ea', unitPrice: cfgAddons.windows },
+    {
+      key: 'windows',
+      snapKey: 'win',
+      label: 'Interior Windows',
+      rateLabel: `$${windowsUnitPrice} for ${Number(quote.sqft || 1000).toLocaleString()} sq ft`,
+      unitPrice: windowsUnitPrice
+    },
     { key: 'powerWashWindows', snapKey: 'pww', label: 'Power Wash Window Sets', rateLabel: 'from $25/set', unitPrice: cfgAddons.powerWashWindows }
   ];
 
@@ -1995,7 +1992,10 @@ function computeBookingChangeItems(prevSnap, validatedRecord) {
       items.push({
         badge: 'ADDED',
         label: `${meta.label} (+${meta.rateLabel})`,
-        detail: `+${added} added (${prevVal}x → ${curVal}x, +$${addedCost})`
+        detail:
+          meta.key === 'windows'
+            ? `Added whole-home Interior Windows (+$${addedCost})`
+            : `+${added} added (${prevVal}x → ${curVal}x, +$${addedCost})`
       });
     } else if (curVal < prevVal) {
       items.push({
@@ -2011,51 +2011,15 @@ function computeBookingChangeItems(prevSnap, validatedRecord) {
   if (prevPets !== curPets) {
     items.push({
       badge: curPets === 'yes' ? 'ADDED' : 'UPDATED',
-      label: curPets === 'yes' ? 'Pet Hair & Detailing (+$35 flat fee)' : 'Pets in Home Setting',
-      detail: curPets === 'yes' ? 'Added Pets: No → Yes (+$35.00)' : 'Updated Pets: Yes → No'
+      label:
+        curPets === 'yes'
+          ? `Pet Hair & Detailing (+$${petsUnitPrice} for ${Number(quote.sqft || 1000).toLocaleString()} sq ft)`
+          : 'Pets in Home Setting',
+      detail: curPets === 'yes' ? `Added Pets: No → Yes (+$${petsUnitPrice.toFixed(2)})` : 'Updated Pets: Yes → No'
     });
   }
 
-  const prevSpecificOn = prevSnap.mode === 'specific';
-  const curSpecificOn = quote.serviceCategory !== 'commercial' && quote.scopeMode === 'specific';
-  const prevSh = Number(prevSnap.sh || 1);
-  const curSh = Number(quote.specificHours || 1);
-  const prevSaTxt = String(prevSnap.saTxt || '').trim();
-  const curSaTxt = String(quote.specificAreasText || '').trim();
-
-  if (!prevSpecificOn && curSpecificOn) {
-    items.push({
-      badge: 'ADDED',
-      label: 'Specific Areas Add-On (Priority Focus)',
-      detail: `Added Level ${curSh} (+$${(curSh * 50).toFixed(2)})${curSaTxt ? ` — ${curSaTxt}` : ''}`
-    });
-  } else if (prevSpecificOn && !curSpecificOn) {
-    items.push({
-      badge: 'UPDATED',
-      label: 'Specific Areas Add-On',
-      detail: `Removed Specific Areas Add-On (Level ${prevSh}, -$${(prevSh * 50).toFixed(2)})`
-    });
-  } else if (prevSpecificOn && curSpecificOn) {
-    if (curSh !== prevSh) {
-      items.push({
-        badge: curSh > prevSh ? 'ADDED' : 'UPDATED',
-        label: curSh > prevSh ? 'Specific Areas Priority Focus (+$50/level)' : 'Specific Areas Priority Focus',
-        detail:
-          curSh > prevSh
-            ? `+Level ${curSh - prevSh} added (Level ${prevSh} → Level ${curSh}, +$${((curSh - prevSh) * 50).toFixed(2)})`
-            : `Adjusted from Level ${prevSh} → Level ${curSh}`
-      });
-    }
-    if (curSaTxt && curSaTxt !== prevSaTxt) {
-      items.push({
-        badge: 'UPDATED',
-        label: 'Specific Areas Add-On Details',
-        detail: `"${curSaTxt}"`
-      });
-    }
-  }
-
-  // 2. Service Tier (never overwritten by Specific Areas Add-On)
+  // 2. Service Tier
   if (prevSnap.cat !== quote.serviceCategory || prevSnap.type !== quote.serviceType) {
     items.push({
       badge: 'UPDATED',
@@ -2220,33 +2184,27 @@ export function buildAutomatedEmailContent(
       : 'On-Site Facility Walkthrough Requested'
     : `${quote.bedrooms} Bed, ${quote.fullBaths} Full Bath, ${quote.halfBaths} Half Bath${extraLivingPart} • ${quote.sqft.toLocaleString()} sq ft${quote.propertyType ? ` (${quote.propertyType})` : ''}`;
 
+  const windowsUnitPrice =
+    Number(calculation.windowsUnitPrice) || calculateSqftScaledAddonPrice(SERVER_PRICING_CONFIG.addons.windows, quote.sqft);
+  const petsUnitPrice =
+    Number(calculation.petsUnitPrice) || calculateSqftScaledAddonPrice(SERVER_PRICING_CONFIG.addons.pets, quote.sqft);
+
   const addonParts = [];
   if (quote.addons.fridge > 0) addonParts.push(`${quote.addons.fridge}x Single Fridge (from $54.99)`);
   if (quote.addons.fridgeDouble > 0) addonParts.push(`${quote.addons.fridgeDouble}x Double Fridge (from $64.99)`);
   if (quote.addons.oven > 0) addonParts.push(`${quote.addons.oven}x Inside Oven (from $61.88)`);
-  if (quote.addons.laundry > 0) {
-    addonParts.push(
-      `${quote.addons.laundry}x Laundry Load${quote.addons.laundry > 1 ? 's' : ''} — Wash, dry, and fold (from $48.98/load)`
-    );
-  }
-  if (quote.addons.organizing > 0) {
-    addonParts.push(`${quote.addons.organizing}x Organizing per Area (from $29.60/area)`);
-  }
   if (quote.addons.dishes > 0) addonParts.push(`${quote.addons.dishes}x Dishes (from $24.78)`);
-  if (quote.addons.windows > 0) addonParts.push(`${quote.addons.windows}x Windows (from $8 ea)`);
+  if (quote.addons.windows > 0) {
+    addonParts.push(`Interior Windows ($${windowsUnitPrice} scaled for ${quote.sqft.toLocaleString()} sq ft)`);
+  }
   if (quote.addons.powerWashWindows > 0) {
     addonParts.push(
       `${quote.addons.powerWashWindows}x Power Wash Window Set${quote.addons.powerWashWindows > 1 ? 's' : ''} (from $25/set)`
     );
   }
-  if (calculation.isSpecificAreas) {
-    const specHrs = Math.max(1, Number(quote.specificHours) || 1);
-    const specCost = specHrs * 50;
-    addonParts.push(
-      `Specific Areas Add-On (Level ${specHrs} / +$${specCost}.00${quote.specificAreasText ? `: ${quote.specificAreasText}` : ''})`
-    );
+  if (quote.addons.pets > 0) {
+    addonParts.push(`Pet Hair & Detailing ($${petsUnitPrice} scaled for ${quote.sqft.toLocaleString()} sq ft)`);
   }
-  if (quote.addons.pets > 0) addonParts.push('Pet Hair & Detailing ($35 flat fee)');
   const addonsLine = addonParts.length > 0 ? addonParts.join(', ') : 'None selected';
 
   const addInfoLine = isCommercial
@@ -2301,6 +2259,7 @@ export function buildAutomatedEmailContent(
     `---------------------------------`,
     `Preferred Date:    ${appointment.preferredDateFormatted} (${appointment.preferredDate})`,
     `Time Block:        ${appointment.preferredWindowLabel}`,
+    `Window Policy:     ${FLEXIBLE_WINDOW_POLICY_TEXT}`,
     `Recurrence:        ${recurrence.label}`,
     `Business Zone:     ${BUSINESS_TIMEZONE}`,
     ``,
@@ -2430,6 +2389,7 @@ export function buildAutomatedEmailContent(
           <div><strong>Date:</strong> ${escapeHtml(appointment.preferredDateFormatted)}</div>
           <div style="margin-top: 4px;"><strong>Time Block:</strong> ${escapeHtml(appointment.preferredWindowLabel)}</div>
           <div style="margin-top: 4px;"><strong>Recurrence:</strong> ${escapeHtml(recurrence.label)}</div>
+          <div style="margin-top: 6px; font-size: 12px; color: #475569;"><strong>Flexible Window Policy:</strong> ${escapeHtml(FLEXIBLE_WINDOW_POLICY_TEXT)}</div>
         </div>
 
         <h3 style="margin: 0 0 12px; font-size: 15px; color: #0066CC; text-transform: uppercase;">3. ${isUpdated ? '<span style="color: #16A34A;">Updated</span> Estimate Summary (Server-Verified)' : 'Estimate Summary (Server-Verified)'}</h3>
@@ -2487,6 +2447,7 @@ export function buildAutomatedEmailContent(
       ? `${isUpdated ? 'Updated Total:' : 'Estimated Total:'}     Custom Quote at Walkthrough (Owner settles price with you • 50% Deposit Required In Person)`
       : `${isUpdated ? 'Updated Total:' : 'Estimated Total:'}     $${calculation.grandTotal.toFixed(2)} (50% Deposit Required In Person • No Online Payment)`,
     `Deposit Policy:      A 50% deposit is required in person for the service.`,
+    `Window Policy:       ${FLEXIBLE_WINDOW_POLICY_TEXT}`,
     ...(customer.notes ? [`Your Notes:          ${customer.notes}`] : []),
     ``,
     isOvernight
@@ -2556,8 +2517,9 @@ export function buildAutomatedEmailContent(
           <tr style="border-top: 2px solid #E2E8F0;"><td style="padding: 10px 0; font-weight: 700;">${isUpdated ? 'Updated Total:' : 'Estimated Total:'}</td><td style="padding: 10px 0; font-weight: 800; font-size: 18px; color: #0066CC;">${isCommercial ? 'Custom Quote at Walkthrough <span style="font-size: 12px; color: #64748B; font-weight: 500;">(Owner settles price with you &bull; 50% Deposit Required In Person)</span>' : `$${calculation.grandTotal.toFixed(2)} <span style="font-size: 12px; color: #64748B; font-weight: 500;">(50% Deposit Required In Person &bull; No Online Payment)</span>`}</td></tr>
         </table>
 
-        <div style="background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #1E3A8A;">
-          <strong>Deposit Policy:</strong> A 50% deposit is required in person for the service.
+        <div style="background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #1E3A8A; line-height: 1.5;">
+          <div><strong>Deposit Policy:</strong> A 50% deposit is required in person for the service.</div>
+          <div style="margin-top: 4px;"><strong>Flexible Time Windows:</strong> ${escapeHtml(FLEXIBLE_WINDOW_POLICY_TEXT)}</div>
         </div>
 
         ${customer.notes ? `<div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px; margin-bottom: 18px; font-size: 13px;"><strong>Your Notes:</strong> ${escapeHtml(customer.notes)}</div>` : ''}
@@ -2900,16 +2862,49 @@ export function createIntakeService({
   ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL || DEFAULT_OWNER_EMAIL,
   rateLimitMax = 5,
   rateLimitWindowMs = 10 * 60 * 1000,
+  finishEarlyOwnerRateLimitMax = null,
   nowFn = () => new Date(),
   finishEarlySecret = ''
 } = {}) {
+  function resolveFinishEarlyOwnerRateLimitMax() {
+    if (Number.isInteger(finishEarlyOwnerRateLimitMax) && finishEarlyOwnerRateLimitMax >= 1) {
+      return finishEarlyOwnerRateLimitMax;
+    }
+    const envVal = parseInt(process.env.FINISH_EARLY_RATE_LIMIT_MAX || '', 10);
+    if (Number.isFinite(envVal) && envVal >= 5) {
+      return Math.min(120, envVal);
+    }
+    return FINISH_EARLY_OWNER_RATE_LIMIT_MAX;
+  }
   const localBookings = new Map(); // referenceCode -> { referenceCode, date, slotId, startMinutes, endMinutes, serviceLabel, customerEmailHash, syncedRemotely }
+  const earlyReleaseOpenings = new Map(); // isoDate -> { date, releasedByRef, actualFinishMinutes, bufferEndMinutes, nextBookableStartMinutes, isOvernight, recordedAtMs }
   let remoteBusyIntervals = []; // [{ date, startMinutes, endMinutes, serviceLabel }]
   let remoteSyncActive = false;
   let lastRemoteSyncAtMs = 0;
   let remoteSyncInFlight = null;
   const rateLimits = new Map(); // key -> { count, resetAt }
   const idempotencyStore = new Map(); // key -> { payloadHash, status, body }
+
+  function getDynamicEarlyWindowsForDate(isoDate, dayIntervals, businessNow) {
+    const opening = earlyReleaseOpenings.get(isoDate);
+    if (!opening || opening.isOvernight) return [];
+    const startMin = opening.nextBookableStartMinutes;
+    if (startMin < BUSINESS_OPEN_MINUTES || startMin >= BUSINESS_CLOSE_MINUTES - 120) {
+      return [];
+    }
+    const matchesStandardStart = ARRIVAL_WINDOWS.some((w) => w.startMinutes === startMin);
+    if (matchesStandardStart) return [];
+    const endMin = Math.min(BUSINESS_CLOSE_MINUTES, startMin + DYNAMIC_EARLY_OPEN_DURATION_MINUTES);
+    if (endMin - startMin < 120) return [];
+    const overlapsExisting = dayIntervals.some((ev) =>
+      intervalsOverlap(startMin, endMin, ev.startMinutes, ev.endMinutes)
+    );
+    if (overlapsExisting) return [];
+    if (isoDate === businessNow.isoDate && businessNow.totalMinutes > startMin - FINISH_EARLY_BUFFER_MINUTES) {
+      return [];
+    }
+    return [buildDynamicEarlyWindowSpec(startMin, endMin)];
+  }
 
   function expandBookingDates(booking, horizonEndIso) {
     const out = [booking.date];
@@ -3138,8 +3133,8 @@ export function createIntakeService({
 
   function getCalendarAvailability() {
     const now = nowFn();
-    const todayIso = getBusinessTodayIso(now);
-    const minAdvanceDate = addDaysToIsoDate(todayIso, 1);
+    const businessNow = getBusinessTimeParts(now);
+    const todayIso = businessNow.isoDate;
 
     const [curYear, curMonth] = todayIso.split('-').map(Number);
     const nextYear = curMonth === 12 ? curYear + 1 : curYear;
@@ -3173,7 +3168,7 @@ export function createIntakeService({
       days: []
     });
 
-    let offset = 1;
+    let offset = 0;
     while (offset <= 65) {
       const isoDate = addDaysToIsoDate(todayIso, offset);
       if (isoDate > endOfNextMonthIso) break;
@@ -3181,10 +3176,19 @@ export function createIntakeService({
       const dow = getDayOfWeekUtc(isoDate);
       const holidayName = getHolidayNameForIsoDate(isoDate);
       const monthKey = isoDate.slice(0, 7);
+      const isToday = isoDate === todayIso;
 
       if (dow >= 1 && dow <= 5) {
         const readableDate = formatReadableDate(isoDate);
         const dayIntervals = effectiveIntervals.filter((i) => i.date === isoDate);
+
+        const dayOpening = earlyReleaseOpenings.get(isoDate) || null;
+        const dynamicDaytimeWindows = !holidayName
+          ? getDynamicEarlyWindowsForDate(isoDate, dayIntervals, businessNow)
+          : [];
+        const combinedDaytimeWindows = [...ARRIVAL_WINDOWS, ...dynamicDaytimeWindows].sort(
+          (a, b) => a.startMinutes - b.startMinutes
+        );
 
         const buildSlotsForWindows = (windowsList) =>
           windowsList.map((win) => {
@@ -3196,6 +3200,7 @@ export function createIntakeService({
                 startMinutes: win.startMinutes,
                 endMinutes: win.endMinutes,
                 isOvernight: Boolean(win.isOvernight),
+                isEarlyOpening: false,
                 status: 'CLOSED_HOLIDAY',
                 serviceLabel: `Closed (${holidayName})`
               };
@@ -3215,7 +3220,50 @@ export function createIntakeService({
                 serviceLabel: matchingInterval.serviceLabel || 'Booked · Cleaning Appointment',
                 status: 'BOOKED'
               });
+              return {
+                slotId: win.id,
+                label: win.label,
+                shortLabel: win.shortLabel,
+                startMinutes: win.startMinutes,
+                endMinutes: win.endMinutes,
+                isOvernight: Boolean(win.isOvernight),
+                isEarlyOpening: false,
+                status: 'BOOKED',
+                serviceLabel: matchingInterval.serviceLabel || 'Booked · Cleaning Appointment'
+              };
             }
+            const unlockedByFinishEarly = Boolean(
+              isToday &&
+                !win.isOvernight &&
+                dayOpening &&
+                !dayOpening.isOvernight &&
+                win.startMinutes >= dayOpening.nextBookableStartMinutes
+            );
+            const requiredLead = unlockedByFinishEarly
+              ? FINISH_EARLY_BUFFER_MINUTES
+              : SAME_DAY_LEAD_MINUTES;
+            const isCutoffPassed =
+              isToday && businessNow.totalMinutes > win.startMinutes - requiredLead;
+            if (isCutoffPassed) {
+              return {
+                slotId: win.id,
+                label: win.label,
+                shortLabel: win.shortLabel,
+                startMinutes: win.startMinutes,
+                endMinutes: win.endMinutes,
+                isOvernight: Boolean(win.isOvernight),
+                isEarlyOpening: false,
+                status: 'CUTOFF_PASSED',
+                serviceLabel: unlockedByFinishEarly
+                  ? 'Cutoff passed (30-min heads-up)'
+                  : 'Cutoff passed (2-hr notice)'
+              };
+            }
+            const isEarlyBadge = Boolean(
+              win.isEarlyOpening ||
+                (unlockedByFinishEarly &&
+                  businessNow.totalMinutes > win.startMinutes - SAME_DAY_LEAD_MINUTES)
+            );
             return {
               slotId: win.id,
               label: win.label,
@@ -3223,47 +3271,70 @@ export function createIntakeService({
               startMinutes: win.startMinutes,
               endMinutes: win.endMinutes,
               isOvernight: Boolean(win.isOvernight),
-              status: matchingInterval ? 'BOOKED' : 'AVAILABLE',
-              serviceLabel: matchingInterval
-                ? matchingInterval.serviceLabel || 'Booked · Cleaning Appointment'
-                : 'Available'
+              isEarlyOpening: isEarlyBadge,
+              status: 'AVAILABLE',
+              serviceLabel: isEarlyBadge ? 'Opened Early · 30-min heads-up' : 'Available'
             };
           });
 
-        const slots = buildSlotsForWindows(ARRIVAL_WINDOWS);
+        const slots = buildSlotsForWindows(combinedDaytimeWindows);
         const overnightSlots = buildSlotsForWindows(OVERNIGHT_ARRIVAL_WINDOWS);
 
         const openSlotCount = slots.filter((s) => s.status === 'AVAILABLE').length;
         const openOvernightSlotCount = overnightSlots.filter((s) => s.status === 'AVAILABLE').length;
-        const dayEntry = {
-          date: isoDate,
-          monthKey,
-          dateFormatted: readableDate,
-          slots,
-          overnightSlots,
-          openSlotCount,
-          openOvernightSlotCount,
-          holidayName: holidayName || null,
-          withinAdvanceWindow: !holidayName
-        };
+        const skipExpiredToday = isToday && !holidayName && openSlotCount === 0 && openOvernightSlotCount === 0;
 
-        if (monthsMap.has(monthKey)) {
-          monthsMap.get(monthKey).days.push(dayEntry);
-        }
+        if (!skipExpiredToday) {
+          const dayEntry = {
+            date: isoDate,
+            monthKey,
+            dateFormatted: readableDate,
+            isToday,
+            slots,
+            overnightSlots,
+            openSlotCount,
+            openOvernightSlotCount,
+            holidayName: holidayName || null,
+            withinAdvanceWindow: !holidayName
+          };
 
-        if (!holidayName) {
-          availableDates.push(dayEntry);
+          if (monthsMap.has(monthKey)) {
+            monthsMap.get(monthKey).days.push(dayEntry);
+          }
+
+          if (!holidayName) {
+            availableDates.push(dayEntry);
+          }
         }
       }
       offset++;
     }
 
+    const minAdvanceDate =
+      availableDates.length > 0 ? availableDates[0].date : addDaysToIsoDate(todayIso, 1);
+
     const transportConfigured = Boolean(
       mailTransport || process.env.RESEND_API_KEY || process.env.EMAIL_WEBHOOK_URL
     );
 
+    const todayOpening = earlyReleaseOpenings.get(todayIso) || null;
     return {
       timezone: BUSINESS_TIMEZONE,
+      serverNowIso: now.toISOString(),
+      serverNowMinutes: businessNow.totalMinutes,
+      serverTimeFormatted: formatMinutesAsTime(businessNow.totalMinutes),
+      sameDayLeadMinutes: SAME_DAY_LEAD_MINUTES,
+      finishEarlyBufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
+      earlyReleaseOpening:
+        todayOpening && !todayOpening.isOvernight
+          ? {
+              date: todayOpening.date,
+              bufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
+              nextBookableStartMinutes: todayOpening.nextBookableStartMinutes,
+              nextBookableStartLabel: formatMinutesAsTime(todayOpening.nextBookableStartMinutes)
+            }
+          : null,
+      windowPolicy: FLEXIBLE_WINDOW_POLICY_TEXT,
       businessHours: 'Mon – Fri · 8:00 AM – 4:30 PM',
       businessOpenMinutes: BUSINESS_OPEN_MINUTES,
       businessCloseMinutes: BUSINESS_CLOSE_MINUTES,
@@ -3623,8 +3694,23 @@ export function createIntakeService({
       }
     }
 
-    // 7. Schema, bounds & authoritative calculation
-    const validation = validateEstimateRequest(parsed, { now });
+    // 7. Schema, bounds & authoritative calculation (including active Finish-Early openings)
+    const businessNowForValidation = getBusinessTimeParts(now);
+    const reqDate = typeof parsed?.appointment?.preferredDate === 'string'
+      ? parsed.appointment.preferredDate.trim()
+      : '';
+    const activeEarlyOpening = reqDate ? earlyReleaseOpenings.get(reqDate) || null : null;
+    const activeDayBusyForValidation = reqDate
+      ? getEffectiveBusyIntervals().filter((ev) => ev.date === reqDate)
+      : [];
+    const extraDaytimeWindows = reqDate
+      ? getDynamicEarlyWindowsForDate(reqDate, activeDayBusyForValidation, businessNowForValidation)
+      : [];
+    const validation = validateEstimateRequest(parsed, {
+      now,
+      extraDaytimeWindows,
+      earlyReleaseOpening: activeEarlyOpening
+    });
     if (!validation.ok) {
       return {
         status: validation.status,
@@ -4039,12 +4125,32 @@ export function createIntakeService({
       const dateFormatted = formatReadableDate(p.date);
       const startLabel = formatMinutesAsTime(p.startMin);
       const endLabel = formatMinutesAsTime(p.endMin);
+      const customTimeOptions = [];
+      for (let m = p.startMin + 15; m <= p.endMin; m += 15) {
+        const suffix = m === p.endMin ? ' (Original End Time)' : '';
+        customTimeOptions.push(
+          `<option value="${m}">${escapeHtml(formatMinutesAsTime(m))}${suffix}</option>`
+        );
+      }
+      const customPickerHtml =
+        customTimeOptions.length > 0
+          ? `
+          <div class="finish-early-custom-panel">
+            <label class="finish-early-custom-label" for="finish-early-custom-time">Or Pick Exact Finish Time (15-min steps):</label>
+            <div class="finish-early-custom-row">
+              <select id="finish-early-custom-time" class="finish-early-select" aria-label="Select custom completion time">
+                ${customTimeOptions.join('')}
+              </select>
+              <button type="button" class="btn btn-primary" id="btn-finish-custom" data-finish-mode="custom">Update to Selected Time</button>
+            </div>
+          </div>`
+          : '';
       cardHtml = `
         <div class="finish-early-card" id="finish-early-card" data-finish-token="${escapeHtml(token)}">
           <span class="finish-early-kicker">Smarts Pro Solutions &bull; Owner Early-Completion Tool</span>
           <h1>Finish Cleaning Early &amp; Re-Open Calendar</h1>
           <p class="finish-early-copy">
-            Confirm below to shorten this calendar block and immediately make the remaining weekday time available for customers on <strong>smartsprosolutions.com</strong>.
+            Confirm below to shorten this calendar block and re-open remaining weekday time on <strong>smartsprosolutions.com</strong> after an automatic <strong>30-minute heads-up buffer</strong>.
           </p>
           <div class="finish-early-summary">
             <div class="finish-early-row"><span>Reference ID:</span><strong>${escapeHtml(p.ref)}</strong></div>
@@ -4053,6 +4159,7 @@ export function createIntakeService({
           </div>
           <div class="finish-early-actions" id="finish-early-actions">
             <button type="button" class="btn btn-green btn-lg" id="btn-finish-now" data-finish-mode="now">Confirm Finished Early Now (Free Remaining Time)</button>
+            ${customPickerHtml}
             <button type="button" class="btn btn-outline btn-sm" id="btn-finish-release-all" data-finish-mode="release_all">Release Entire Window (Canceled / Rescheduled)</button>
           </div>
           <div class="intake-status-banner is-hidden" id="finish-early-status" role="status" aria-live="polite"></div>
@@ -4127,19 +4234,22 @@ export function createIntakeService({
       };
     }
 
-    const ipLimit = checkRateLimit(`finish:${clientIp}`, nowMs);
-    if (!ipLimit.allowed) {
-      return {
-        status: 429,
-        headers: { 'Cache-Control': 'no-store', 'Retry-After': String(ipLimit.retryAfterSeconds) },
-        body: { success: false, code: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' }
-      };
-    }
-
     let parsed;
     try {
       parsed = JSON.parse(rawBody);
     } catch {
+      const badJsonLimit = checkRateLimit(
+        `finish-bad:${clientIp}`,
+        nowMs,
+        FINISH_EARLY_BAD_TOKEN_RATE_LIMIT_MAX
+      );
+      if (!badJsonLimit.allowed) {
+        return {
+          status: 429,
+          headers: { 'Cache-Control': 'no-store', 'Retry-After': String(badJsonLimit.retryAfterSeconds) },
+          body: { success: false, code: 'RATE_LIMITED', message: 'Too many requests. Please wait a moment.' }
+        };
+      }
       return {
         status: 400,
         headers: { 'Cache-Control': 'no-store' },
@@ -4155,7 +4265,7 @@ export function createIntakeService({
       };
     }
 
-    const allowedKeys = new Set(['token', 'mode']);
+    const allowedKeys = new Set(['token', 'mode', 'customEndMinutes']);
     if (!hasOnlyAllowedKeys(parsed, allowedKeys)) {
       return {
         status: 400,
@@ -4164,13 +4274,53 @@ export function createIntakeService({
       };
     }
 
-    const mode = parsed.mode === 'release_all' ? 'release_all' : 'now';
+    const rawMode = parsed.mode === undefined ? 'now' : String(parsed.mode);
+    if (rawMode !== 'now' && rawMode !== 'release_all' && rawMode !== 'custom') {
+      return {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: 'INVALID_MODE', message: 'Unsupported finish-early mode.' }
+      };
+    }
+    const mode = rawMode;
+
+    // Verify signed owner token BEFORE applying rate limits so verified owners get a generous burst allowance
+    // while invalid/unverified token probes remain strictly throttled.
     const verification = verifyFinishEarlyToken(parsed.token, resolveEffectiveSecret(), nowMs);
     if (!verification.ok) {
+      const badTokenLimit = checkRateLimit(
+        `finish-bad:${clientIp}`,
+        nowMs,
+        FINISH_EARLY_BAD_TOKEN_RATE_LIMIT_MAX
+      );
+      if (!badTokenLimit.allowed) {
+        return {
+          status: 429,
+          headers: { 'Cache-Control': 'no-store', 'Retry-After': String(badTokenLimit.retryAfterSeconds) },
+          body: { success: false, code: 'RATE_LIMITED', message: 'Too many invalid requests. Please wait a moment.' }
+        };
+      }
       return {
         status: 400,
         headers: { 'Cache-Control': 'no-store' },
         body: { success: false, code: verification.code, message: verification.message }
+      };
+    }
+
+    const ownerLimit = checkRateLimit(
+      `finish-owner:${clientIp}`,
+      nowMs,
+      resolveFinishEarlyOwnerRateLimitMax()
+    );
+    if (!ownerLimit.allowed) {
+      return {
+        status: 429,
+        headers: { 'Cache-Control': 'no-store', 'Retry-After': String(ownerLimit.retryAfterSeconds) },
+        body: {
+          success: false,
+          code: 'RATE_LIMITED',
+          message: 'Too many schedule updates in a short window. Please wait a few minutes and try again.'
+        }
       };
     }
 
@@ -4198,20 +4348,73 @@ export function createIntakeService({
       ? businessNow.totalMinutes + 1440
       : businessNow.totalMinutes;
 
+    const isOvernightSlot = OVERNIGHT_ARRIVAL_WINDOWS.some((w) => w.id === tokenPayload.slotId);
+    let actualFinishMinutes = tokenPayload.startMin;
+    let nextBookableStartMinutes = tokenPayload.startMin;
     let earlyEndMinutes = tokenPayload.startMin;
+
     if (mode === 'release_all') {
+      actualFinishMinutes = tokenPayload.startMin;
       earlyEndMinutes = tokenPayload.startMin;
+      if (businessNow.isoDate === tokenPayload.date && !isOvernightSlot) {
+        const releaseBufferEnd = effectiveNowMinutes + FINISH_EARLY_BUFFER_MINUTES;
+        nextBookableStartMinutes = Math.max(
+          tokenPayload.startMin,
+          Math.ceil(releaseBufferEnd / 15) * 15
+        );
+      } else {
+        nextBookableStartMinutes = tokenPayload.startMin;
+      }
+    } else if (mode === 'custom') {
+      const requestedEnd = Number(parsed.customEndMinutes);
+      const minCustomEnd = tokenPayload.startMin + 15;
+      const maxCustomEnd = tokenPayload.endMin;
+      if (
+        !Number.isInteger(requestedEnd) ||
+        requestedEnd % 15 !== 0 ||
+        requestedEnd < minCustomEnd ||
+        requestedEnd > maxCustomEnd
+      ) {
+        return {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'INVALID_CUSTOM_END_TIME',
+            message: `Custom end time must be a 15-minute increment between ${formatMinutesAsTime(minCustomEnd)} and ${formatMinutesAsTime(maxCustomEnd)}.`
+          }
+        };
+      }
+      actualFinishMinutes = requestedEnd;
+      if (requestedEnd >= tokenPayload.endMin) {
+        nextBookableStartMinutes = tokenPayload.endMin;
+        earlyEndMinutes = tokenPayload.endMin;
+      } else {
+        const bufferEnd = requestedEnd + FINISH_EARLY_BUFFER_MINUTES;
+        nextBookableStartMinutes = Math.ceil(bufferEnd / 15) * 15;
+        earlyEndMinutes = Math.min(tokenPayload.endMin, nextBookableStartMinutes);
+      }
     } else if (
       (!isDuringPostMidnightOvernight && businessNow.isoDate < tokenPayload.date) ||
       effectiveNowMinutes <= tokenPayload.startMin
     ) {
       // Marked complete / released before appointment start time
+      actualFinishMinutes = tokenPayload.startMin;
       earlyEndMinutes = tokenPayload.startMin;
+      nextBookableStartMinutes = tokenPayload.startMin;
     } else {
-      const roundedNowMinutes = Math.ceil(effectiveNowMinutes / 15) * 15;
+      // Automatic 30-minute heads-up / turnover buffer, snapped UP to clean 15-minute marks
+      // Example: Finish at 10:24 AM + 30 min = 10:54 AM -> clean 11:00 AM next open start
+      // Example: Finish at 9:20 AM + 30 min = 9:50 AM -> clean 10:00 AM next open start (10:00 AM – 1:00 PM)
+      actualFinishMinutes = Math.min(
+        tokenPayload.endMin,
+        Math.max(tokenPayload.startMin + 15, effectiveNowMinutes)
+      );
+      const bufferEndMinutes = actualFinishMinutes + FINISH_EARLY_BUFFER_MINUTES;
+      nextBookableStartMinutes = Math.ceil(bufferEndMinutes / 15) * 15;
       earlyEndMinutes = Math.min(
         tokenPayload.endMin,
-        Math.max(tokenPayload.startMin + 15, roundedNowMinutes)
+        Math.max(tokenPayload.startMin + 15, nextBookableStartMinutes)
       );
     }
 
@@ -4227,6 +4430,24 @@ export function createIntakeService({
       }
     }
 
+    // 1b. Track Finish-Early 30-min buffer opening so same-day slots starting >= nextBookableStartMinutes
+    //     immediately re-open with the 30-min owner heads-up rule instead of the cold 2-hr cutoff.
+    if (!isOvernightSlot) {
+      if (releaseAll && businessNow.isoDate < tokenPayload.date) {
+        earlyReleaseOpenings.delete(tokenPayload.date);
+      } else if (businessNow.isoDate === tokenPayload.date || nextBookableStartMinutes < tokenPayload.endMin) {
+        earlyReleaseOpenings.set(tokenPayload.date, {
+          date: tokenPayload.date,
+          releasedByRef: tokenPayload.ref,
+          actualFinishMinutes,
+          bufferEndMinutes: actualFinishMinutes + FINISH_EARLY_BUFFER_MINUTES,
+          nextBookableStartMinutes,
+          isOvernight: false,
+          recordedAtMs: nowMs
+        });
+      }
+    }
+
     // 2. Update any matching remoteBusyIntervals cached in this instance
     remoteBusyIntervals = remoteBusyIntervals
       .map((item) => {
@@ -4238,7 +4459,7 @@ export function createIntakeService({
         if (earlyEndMinutes <= item.startMinutes) return null;
         return {
           ...item,
-          endMinutes: Math.min(item.endMinutes, earlyEndMinutes)
+          endMinutes: mode === 'custom' ? earlyEndMinutes : Math.min(item.endMinutes, earlyEndMinutes)
         };
       })
       .filter(Boolean);
@@ -4254,6 +4475,9 @@ export function createIntakeService({
         slotId: tokenPayload.slotId,
         startMinutes: tokenPayload.startMin,
         scheduledEndMinutes: tokenPayload.endMin,
+        actualFinishMinutes,
+        bufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
+        nextBookableStartMinutes,
         earlyEndMinutes,
         releaseAll,
         startIso: getCentralIsoForDateAndMinutes(tokenPayload.date, tokenPayload.startMin),
@@ -4277,17 +4501,43 @@ export function createIntakeService({
       };
     }
 
-    // Determine which arrival windows on that date are now open (daytime vs overnight)
-    const isOvernightSlot = OVERNIGHT_ARRIVAL_WINDOWS.some((w) => w.id === tokenPayload.slotId);
-    const relevantWindows = isOvernightSlot ? OVERNIGHT_ARRIVAL_WINDOWS : ARRIVAL_WINDOWS;
+    // Determine which arrival windows on that date are now open (including dynamic 3-hr early openings)
     const updatedDayBusy = getEffectiveBusyIntervals().filter((i) => i.date === tokenPayload.date);
-    const openWindowsNow = relevantWindows.filter(
-      (win) =>
-        !updatedDayBusy.some((ev) =>
-          intervalsOverlap(win.startMinutes, win.endMinutes, ev.startMinutes, ev.endMinutes)
-        )
-    ).map((w) => w.shortLabel);
+    const dynamicWindowsNow = !isOvernightSlot
+      ? getDynamicEarlyWindowsForDate(tokenPayload.date, updatedDayBusy, businessNow)
+      : [];
+    const relevantWindows = isOvernightSlot
+      ? OVERNIGHT_ARRIVAL_WINDOWS
+      : [...ARRIVAL_WINDOWS, ...dynamicWindowsNow].sort((a, b) => a.startMinutes - b.startMinutes);
 
+    const openWindowsNow = relevantWindows
+      .filter((win) => {
+        if (
+          updatedDayBusy.some((ev) =>
+            intervalsOverlap(win.startMinutes, win.endMinutes, ev.startMinutes, ev.endMinutes)
+          )
+        ) {
+          return false;
+        }
+        if (tokenPayload.date === businessNow.isoDate) {
+          const leadReq =
+            !isOvernightSlot && win.startMinutes >= nextBookableStartMinutes
+              ? FINISH_EARLY_BUFFER_MINUTES
+              : SAME_DAY_LEAD_MINUTES;
+          if (businessNow.totalMinutes > win.startMinutes - leadReq) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map((w) => w.shortLabel);
+
+    const actualFinishLabel = releaseAll
+      ? 'Full Window Released'
+      : formatMinutesAsTime(actualFinishMinutes);
+    const nextBookableStartLabel = releaseAll
+      ? 'Full Window Released'
+      : formatMinutesAsTime(nextBookableStartMinutes);
     const earlyEndLabel = releaseAll
       ? 'Full Window Released'
       : formatMinutesAsTime(earlyEndMinutes);
@@ -4301,6 +4551,11 @@ export function createIntakeService({
         referenceCode: tokenPayload.ref,
         date: tokenPayload.date,
         dateFormatted: formatReadableDate(tokenPayload.date),
+        actualFinishMinutes,
+        actualFinishLabel,
+        bufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
+        nextBookableStartMinutes,
+        nextBookableStartLabel,
         earlyEndMinutes,
         earlyEndLabel,
         releaseAll,
@@ -4308,7 +4563,7 @@ export function createIntakeService({
         openWindowsNow,
         message: releaseAll
           ? `Full cleaning window on ${formatReadableDate(tokenPayload.date)} released. Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
-          : `Cleaning block updated to end at ${earlyEndLabel} on ${formatReadableDate(tokenPayload.date)}. Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None (remaining slots still overlap)'}.`
+          : `Marked finished at ${actualFinishLabel} (+${FINISH_EARLY_BUFFER_MINUTES}-min heads-up buffer → next open start ${nextBookableStartLabel}) on ${formatReadableDate(tokenPayload.date)}. Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None (remaining slots still overlap)'}.`
       }
     };
   }

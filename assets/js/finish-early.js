@@ -60,12 +60,14 @@
       }
     }
     const btnNow = document.getElementById('btn-finish-now');
+    const btnCustom = document.getElementById('btn-finish-custom');
+    const selectCustomTime = document.getElementById('finish-early-custom-time');
     const btnReleaseAll = document.getElementById('btn-finish-release-all');
     const statusBanner = document.getElementById('finish-early-status');
 
     if (!token || !statusBanner) return;
 
-    const actionButtons = [btnNow, btnReleaseAll].filter(Boolean);
+    const actionButtons = [btnNow, btnCustom, btnReleaseAll].filter(Boolean);
     let inFlight = false;
 
     async function handleAction(mode) {
@@ -83,20 +85,39 @@
         return;
       }
 
+      let customEndMinutes = null;
+      if (mode === 'custom') {
+        customEndMinutes = selectCustomTime ? parseInt(selectCustomTime.value, 10) : NaN;
+        if (!Number.isInteger(customEndMinutes)) {
+          renderStatus(
+            statusBanner,
+            'error',
+            'Select a Valid Time',
+            'Please choose a completion time from the dropdown first.'
+          );
+          return;
+        }
+      }
+
       inFlight = true;
       actionButtons.forEach((btn) => {
         btn.disabled = true;
       });
+      if (selectCustomTime) selectCustomTime.disabled = true;
 
       renderStatus(
         statusBanner,
         'warning',
         'Updating Calendar...',
-        'Shortening your calendar block and checking open arrival windows...'
+        'Syncing your updated finish time with Google Calendar and smartsprosolutions.com...'
       );
 
       try {
-        const result = await window.SmartsProBackend.confirmFinishEarly(token, mode);
+        const result = await window.SmartsProBackend.confirmFinishEarly(
+          token,
+          mode,
+          customEndMinutes
+        );
         if (result && result.success) {
           renderStatus(
             statusBanner,
@@ -105,8 +126,17 @@
             result.message || 'Calendar availability has been updated on smartsprosolutions.com.',
             result.openWindowsNow
           );
-          if (btnNow) btnNow.classList.add('is-hidden');
-          if (btnReleaseAll) btnReleaseAll.classList.add('is-hidden');
+          if (result.releaseAll) {
+            if (btnNow) btnNow.classList.add('is-hidden');
+            if (btnReleaseAll) btnReleaseAll.classList.add('is-hidden');
+            const customPanel = document.querySelector('.finish-early-custom-panel');
+            if (customPanel) customPanel.classList.add('is-hidden');
+          } else {
+            actionButtons.forEach((btn) => {
+              btn.disabled = false;
+            });
+            if (selectCustomTime) selectCustomTime.disabled = false;
+          }
         } else {
           renderStatus(
             statusBanner,
@@ -117,6 +147,7 @@
           actionButtons.forEach((btn) => {
             btn.disabled = false;
           });
+          if (selectCustomTime) selectCustomTime.disabled = false;
         }
       } finally {
         inFlight = false;
@@ -125,6 +156,9 @@
 
     if (btnNow) {
       btnNow.addEventListener('click', () => handleAction('now'));
+    }
+    if (btnCustom) {
+      btnCustom.addEventListener('click', () => handleAction('custom'));
     }
     if (btnReleaseAll) {
       btnReleaseAll.addEventListener('click', () => handleAction('release_all'));

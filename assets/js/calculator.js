@@ -5,7 +5,7 @@
  * Step 3: Additional Information (Pets, Last Professional Cleaning, Occupancy, Current Condition)
  *         (Steps 2 & 3 skipped automatically for Commercial & Offices -> goes straight to Frequency)
  * Step 4: Cleaning Frequency
- * Step 5: Custom Add-Ons (Appliances + Specific Areas Flat-Rate Package Option)
+ * Step 5: Custom Add-Ons (Appliances, Windows & Extra Notes)
  *
  * Includes per-step fulfillment validation with missing-option highlighting
  * and dispatches structured job envelopes to SmartsProDispatchFramework.
@@ -17,12 +17,6 @@
   // --- Pricing Configuration (Flat-rate property valuation) ---
   const PRICING_CONFIG = {
     minimumJobCharge: 50,
-    specificAreas: {
-      minHours: 1,
-      maxHours: 6,
-      baseOneHourFlatRate: 50,
-      extraHourRate: 50
-    },
     hourlyRates: {
       standard: 50,
       deep: 60,
@@ -49,19 +43,17 @@
     scheduleSurcharges: {
       weekly: { flatMin: 0, pct: 0 },
       turnover: { flatMin: 0, pct: 0 },
-      biweekly: { flatMin: 30, pct: 0.12 },
-      monthly: { flatMin: 50, pct: 0.20 },
-      onetime: { flatMin: 65, pct: 0.26 },
+      biweekly: { flatMin: 30, pct: 0.15 },
+      monthly: { flatMin: 55, pct: 0.25 },
+      onetime: { flatMin: 70, pct: 0.30 },
       overnight: { flatMin: 85, pct: 0.30 }
     },
     addons: {
       fridge: 54.99,
       fridgeDouble: 64.99,
       oven: 61.88,
-      laundry: 48.98,
-      organizing: 29.60,
       dishes: 24.78,
-      windows: 8,
+      windows: 35,
       powerWashWindows: 25,
       pets: 35
     },
@@ -71,6 +63,15 @@
 
   function roundMoney(val) {
     return Math.round((Number(val) || 0) * 100) / 100;
+  }
+
+  function getSqftScaleFactor(sqft) {
+    const numericSqft = Math.max(400, Math.min(6000, Number(sqft) || 1000));
+    return 1 + (Math.max(0, numericSqft - 1000) / 500) * 0.25;
+  }
+
+  function calcSqftScaledAddonPrice(baseRate, sqft) {
+    return Math.round((Number(baseRate) || 0) * getSqftScaleFactor(sqft));
   }
 
   function calcFrequencySurcharge(basePrice, freq) {
@@ -86,56 +87,56 @@
     default: {
       kicker: "What's Included",
       title: 'Compare Cleaning Categories',
-      desc: 'Pick a card above to view what is included and unlock the next step.',
+      desc: 'Tap a service above to view its checklist and continue.',
       items: [
-        'Residential: Kitchens, baths, floors & dusting (Standard, Deep, or Specific Areas add-on)',
-        'Commercial: Lobbies, desks, restrooms, breakrooms & custom schedule',
-        'Move-In / Out: Inside empty cabinets, closets, baseboards & lease prep',
-        'Airbnb / STR: Linen reset, kitchen & bath sanitize, restock check'
+        'Residential: Kitchens, baths, floors & dusting',
+        'Commercial: Lobbies, desks, restrooms & breakrooms',
+        'Move-In / Out: Empty cabinets, closets & baseboards',
+        'Airbnb / STR: Linen reset, kitchen, baths & restock'
       ]
     },
     residential: {
       kicker: 'RESIDENTIAL HOMES',
-      title: 'Whole-Home Care (Standard · Deep · Specific Areas)',
-      desc: 'Tailored cleaning for houses and apartments across Shreveport & Bossier City.',
+      title: 'Whole-Home Cleaning',
+      desc: 'Standard or Deep clean for Shreveport & Bossier City homes.',
       items: [
-        'Kitchens: Counters, sink, stovetop degrease, microwave & cabinet fronts',
-        'Bathrooms: Showers, tubs, toilets, mirrors & fixtures sanitized',
-        'Living & Bedrooms: Fans, sills, baseboards, dusting & floor care',
-        'Flexible Options: Standard, Deep Clean, or Specific Areas add-on'
+        'Kitchens: Counters, sink, stovetop & cabinet fronts',
+        'Bathrooms: Showers, tubs, toilets & mirrors sanitized',
+        'Rooms: Dusting, baseboards, sills & floor care',
+        'Options: Standard or Deep home clean'
       ]
     },
     commercial: {
       kicker: 'COMMERCIAL & OFFICES',
-      title: 'Office & Facility Care (Walkthrough & Custom Schedule)',
-      desc: 'Reliable janitorial service for offices, clinics, retail, and banks. Next: pick your schedule.',
+      title: 'Office & Facility Care',
+      desc: 'Janitorial service for offices, clinics & retail. Next: pick schedule.',
       items: [
-        'Lobbies & Desks: Entry glass, workstations, conference tables & dusting',
-        'Restrooms & Breakrooms: Multi-stall sanitizing, refills & breakroom wipe-down',
-        'Floors & Hallways: HEPA vacuuming, mopping & entryway detailing',
-        'Direct Flow: Goes straight to Frequency & Walkthrough Request'
+        'Lobbies & Desks: Entry glass, desks & conference rooms',
+        'Restrooms & Breakrooms: Full sanitizing & wipe-down',
+        'Floors: HEPA vacuuming, mopping & entryways',
+        'Direct Flow: Goes straight to Frequency & Walkthrough'
       ]
     },
     moveinout: {
       kicker: 'MOVE-IN / MOVE-OUT',
-      title: 'Empty-Home Reset for Leases & Closings',
-      desc: 'Inspection-ready detail for empty houses, apartments, condos, and townhomes.',
+      title: 'Empty-Home Turnover',
+      desc: 'Inspection-ready detail for empty homes, condos & apartments.',
       items: [
-        'Cabinets & Closets: Full wipe-down inside empty kitchen & bath storage',
-        'Trim & Fixtures: Hand-wiped baseboards, doors, switches, vents & sills',
-        'Kitchen & Bath: Heavy buildup removal, appliance exteriors & fixtures',
-        'Next Step: Choose House, Apartment, Condo, or Townhome'
+        'Storage: Inside empty cabinets, drawers & closets',
+        'Trim: Baseboards, doors, switches, vents & sills',
+        'Kitchen & Bath: Heavy buildup & appliance exteriors',
+        'Next Step: Pick House, Apartment, Condo, or Townhome'
       ]
     },
     airbnb: {
       kicker: 'AIRBNB / STR TURNOVER',
-      title: '5-Star Guest-Ready Turnover',
-      desc: 'Fast, checklist-driven resets between guest check-out and check-in.',
+      title: 'Guest-Ready Reset',
+      desc: 'Fast, checklist-driven resets between guest check-out & check-in.',
       items: [
-        'Beds & Linens: Fresh linen change, towel staging & bedroom reset',
-        'Kitchen & Bath: Disinfected counters, sinks, dishes & supply check',
-        'Damage Check: Quick visual scan for left items or maintenance needs',
-        'On-Time Window: Timed around check-out and check-in schedules'
+        'Beds & Linens: Fresh sheets, towel staging & bedroom reset',
+        'Kitchen & Bath: Sanitized surfaces, dishes & supply check',
+        'Quick Scan: Check for left items or maintenance issues',
+        'Timed Clean: Aligned with check-out & check-in windows'
       ]
     }
   };
@@ -150,10 +151,7 @@
     step4FrequencyFulfilled: false,
     step5Visited: false,
     propertyType: '', // 'House' | 'Apartment' | 'Condo' | 'Townhome'
-    scopeMode: 'full', // 'full' | 'specific'
-    specificAreasText: '',
     serviceDetails: '',
-    specificHours: 1,
     bedrooms: 3,
     fullBaths: 2,
     halfBaths: 1,
@@ -171,8 +169,6 @@
       fridge: 0,
       fridgeDouble: 0,
       oven: 0,
-      laundry: 0,
-      organizing: 0,
       dishes: 0,
       windows: 0,
       powerWashWindows: 0,
@@ -181,7 +177,11 @@
   };
 
   // --- DOM Elements Cache ---
+  let hasInitialCalculatorRender = false;
+  let auraPulseTimer = null;
+
   const els = {
+    calculatorSection: document.getElementById('calculator'),
     // Top & Bottom Wizard Elements
     calcStepCurrent: document.getElementById('calc-step-current'),
     calcStepTotal: document.getElementById('calc-step-total'),
@@ -230,18 +230,8 @@
     movePropertyTypeGroup: document.getElementById('move-property-type-group'),
     propertyTypeBtns: document.querySelectorAll('.property-type-btn'),
 
-    // Scope Mode & Specific Areas Elements (Moved to Step 5 Add-Ons)
+    // Property Size Panel
     scopePanelFull: document.getElementById('scope-panel-full'),
-    step5SpecificAreasBlock: document.getElementById('step5-specific-areas-block'),
-    btnScopeSpecific: document.getElementById('btn-scope-specific'),
-    specificAreasToggleBadge: document.getElementById('specific-areas-toggle-badge'),
-    scopePanelSpecific: document.getElementById('scope-panel-specific'),
-    specificAreasInputGroup: document.getElementById('specific-areas-input-group'),
-    inputSpecificAreas: document.getElementById('input-specific-areas'),
-    valSpecificHours: document.getElementById('val-specific-hours'),
-    btnHoursMinus: document.getElementById('btn-hours-minus'),
-    btnHoursPlus: document.getElementById('btn-hours-plus'),
-    hourTierBtns: document.querySelectorAll('.hour-tier-btn'),
 
     // Bedrooms & Bathrooms
     valBedrooms: document.getElementById('val-bedrooms'),
@@ -266,6 +256,7 @@
 
     // Step 3: Additional Information Question Groups & Options
     addinfoGroupPets: document.getElementById('addinfo-group-pets'),
+    addinfoPetsFeeLabel: document.getElementById('addinfo-pets-fee-label'),
     addinfoGroupLastCleaned: document.getElementById('addinfo-group-lastcleaned'),
     addinfoGroupOccupancy: document.getElementById('addinfo-group-occupancy'),
     addinfoGroupCondition: document.getElementById('addinfo-group-condition'),
@@ -304,24 +295,13 @@
     btnOvenPlus: document.getElementById('btn-oven-plus'),
     cardOven: document.getElementById('addon-item-oven'),
 
-    valLaundry: document.getElementById('val-addon-laundry'),
-    btnLaundryMinus: document.getElementById('btn-laundry-minus'),
-    btnLaundryPlus: document.getElementById('btn-laundry-plus'),
-    cardLaundry: document.getElementById('addon-item-laundry'),
-
-    valOrganizing: document.getElementById('val-addon-organizing'),
-    btnOrganizingMinus: document.getElementById('btn-organizing-minus'),
-    btnOrganizingPlus: document.getElementById('btn-organizing-plus'),
-    cardOrganizing: document.getElementById('addon-item-organizing'),
-
     valDishes: document.getElementById('val-addon-dishes'),
     btnDishesMinus: document.getElementById('btn-dishes-minus'),
     btnDishesPlus: document.getElementById('btn-dishes-plus'),
     cardDishes: document.getElementById('addon-item-dishes'),
 
-    valWindows: document.getElementById('val-addon-windows'),
-    btnWindowsMinus: document.getElementById('btn-windows-minus'),
-    btnWindowsPlus: document.getElementById('btn-windows-plus'),
+    badgeWindowsRate: document.getElementById('badge-addon-windows-rate'),
+    btnWindowsToggle: document.getElementById('btn-windows-toggle'),
     cardWindows: document.getElementById('addon-item-windows'),
 
     valPowerWash: document.getElementById('val-addon-powerwash'),
@@ -345,8 +325,6 @@
     summaryBaseRate: document.getElementById('summary-base-rate'),
     summaryPropertyTypeRow: document.getElementById('summary-property-type-row'),
     summaryPropertyTypeVal: document.getElementById('summary-property-type-val'),
-    summarySpecificAreasRow: document.getElementById('summary-specific-areas-row'),
-    summarySpecificAreasVal: document.getElementById('summary-specific-areas-val'),
     summaryAddinfoRow: document.getElementById('summary-addinfo-row'),
     summaryAddinfoVal: document.getElementById('summary-addinfo-val'),
     summaryServiceType: document.getElementById('summary-service-type'),
@@ -489,18 +467,6 @@
     }
 
     if (stepId === 5) {
-      if (
-        state.serviceCategory !== 'commercial' &&
-        state.scopeMode === 'specific' &&
-        state.specificAreasText.trim().length === 0
-      ) {
-        showValidationError(
-          'Describe the Specific Areas to clean (or click Specific Areas again to remove it).',
-          [els.specificAreasInputGroup, els.inputSpecificAreas]
-        );
-        if (els.inputSpecificAreas) els.inputSpecificAreas.focus();
-        return false;
-      }
       return true;
     }
 
@@ -544,7 +510,6 @@
       const grandTotal = 0;
       return {
         isCommercial: true,
-        isSpecificAreas: false,
         customQuoteAtWalkthrough: true,
         priceDisplay: 'Custom Quote at Walkthrough',
         hourlyRate: baseRate,
@@ -564,9 +529,6 @@
         crewText: 'Commercial Team'
       };
     }
-
-    const isSpecificAreas =
-      state.serviceCategory !== 'commercial' && state.scopeMode === 'specific';
 
     const hourlyRate = cfg.hourlyRates[state.serviceType] || 50;
     const tf = cfg.timeFactors;
@@ -590,27 +552,23 @@
     const safeFrequency = state.frequency === 'overnight' ? 'weekly' : state.frequency;
     const frequencySurcharge = calcFrequencySurcharge(basePrice, safeFrequency);
 
-    // Specific Areas Add-On stacks +$50 per focus level (1-6) on top of base service
-    const specificAddonHours = isSpecificAreas
-      ? Math.min(
-          cfg.specificAreas.maxHours,
-          Math.max(cfg.specificAreas.minHours, state.specificHours)
-        )
-      : 0;
-    const specificAddonPrice = specificAddonHours * cfg.specificAreas.extraHourRate;
+    const sqftScale = getSqftScaleFactor(state.sqft);
+    const windowsUnitPrice = calcSqftScaledAddonPrice(cfg.addons.windows, state.sqft);
+    const petsUnitPrice = calcSqftScaledAddonPrice(cfg.addons.pets, state.sqft);
+    const windowsSelected = Number(state.addons.windows) > 0 ? 1 : 0;
+    const petsSelected = Number(state.addons.pets) > 0 ? 1 : 0;
+    const windowsHours = Math.round(0.5 * sqftScale * 4) / 4;
+    const petsHours = Math.round(0.25 * sqftScale * 4) / 4;
 
-    // Add-ons total (Starting from rates, rounded cleanly to cents)
+    // Add-ons total (Size-scaled for Interior Windows & Pet Detailing; fixed per-item for appliances)
     const addonsTotal = roundMoney(
       state.addons.fridge * cfg.addons.fridge +
       state.addons.fridgeDouble * cfg.addons.fridgeDouble +
       state.addons.oven * cfg.addons.oven +
-      state.addons.laundry * cfg.addons.laundry +
-      state.addons.organizing * cfg.addons.organizing +
       state.addons.dishes * cfg.addons.dishes +
-      state.addons.windows * cfg.addons.windows +
+      windowsSelected * windowsUnitPrice +
       state.addons.powerWashWindows * cfg.addons.powerWashWindows +
-      state.addons.pets * cfg.addons.pets +
-      specificAddonPrice
+      petsSelected * petsUnitPrice
     );
 
     const grandTotal = roundMoney(basePrice + frequencySurcharge + addonsTotal);
@@ -618,14 +576,11 @@
     const addonHours =
       (state.addons.fridge +
         state.addons.fridgeDouble +
-        state.addons.oven +
-        state.addons.laundry +
-        state.addons.organizing) * 0.5 +
+        state.addons.oven) * 0.5 +
       state.addons.dishes * 0.25 +
-      state.addons.windows * 0.1 +
+      windowsSelected * windowsHours +
       state.addons.powerWashWindows * 0.25 +
-      state.addons.pets * 0.25 +
-      specificAddonHours;
+      petsSelected * petsHours;
     const totalHours = estimatedHours + addonHours;
     const totalEstimatedHours = Number(totalHours.toFixed(2));
     const durationMinutes = Math.max(60, Math.round(totalEstimatedHours * 60));
@@ -640,9 +595,9 @@
 
     return {
       isCommercial: false,
-      isSpecificAreas,
-      specificAddonHours,
-      specificAddonPrice,
+      sqftScale: Number(sqftScale.toFixed(2)),
+      windowsUnitPrice,
+      petsUnitPrice,
       hourlyRate,
       estimatedHours,
       addonHours,
@@ -816,19 +771,21 @@
       }
     }
 
-    // Specific Areas Add-On in Step 5 applies to all non-commercial services (Residential, Move-In/Out, Airbnb)
-    if (els.step5SpecificAreasBlock) {
-      els.step5SpecificAreasBlock.classList.toggle(
-        'is-hidden',
-        state.serviceCategory === 'commercial'
-      );
-    }
-
-    // Update Step Panes
+    // Update Step Panes & ambient aura step hue (class-only, zero inline styles)
     els.wizardStepPanes.forEach((pane) => {
       const paneStep = parseInt(pane.getAttribute('data-wizard-step'), 10);
       pane.classList.toggle('is-active-step', paneStep === state.wizardStep);
     });
+    if (els.calculatorSection) {
+      els.calculatorSection.classList.remove(
+        'calc-aura-step-1',
+        'calc-aura-step-2',
+        'calc-aura-step-3',
+        'calc-aura-step-4',
+        'calc-aura-step-5'
+      );
+      els.calculatorSection.classList.add(`calc-aura-step-${state.wizardStep}`);
+    }
 
     // Prev / Next buttons
     const isFirstStep = stepIndex === 0;
@@ -917,12 +874,11 @@
     state.addons.pets = state.additionalInfo.hasPets === 'yes' ? 1 : 0;
 
     const calc = calculateQuote();
-    const isSpecific = calc.isSpecificAreas;
     const isCommercial = calc.isCommercial;
 
     updateServiceOverviewUI();
 
-    // 1. Update Residential Tier Buttons & Scope Panels (keep base Standard/Deep tier active even with Specific Areas Add-On)
+    // 1. Update Residential Tier Buttons & Scope Panel
     els.residentialTierBtns.forEach((btn) => {
       const tier = btn.getAttribute('data-res-tier');
       const isActive = state.step2ResidentialFulfilled && tier === state.serviceType;
@@ -941,31 +897,6 @@
     if (els.scopePanelFull) {
       els.scopePanelFull.classList.remove('is-hidden');
     }
-    if (els.btnScopeSpecific) {
-      els.btnScopeSpecific.classList.toggle('active', isSpecific);
-      els.btnScopeSpecific.setAttribute('aria-pressed', isSpecific ? 'true' : 'false');
-    }
-    if (els.specificAreasToggleBadge) {
-      els.specificAreasToggleBadge.textContent = isSpecific
-        ? 'Added ✓ · Remove'
-        : 'Add';
-    }
-    if (els.scopePanelSpecific) {
-      els.scopePanelSpecific.classList.toggle('is-hidden', !isSpecific);
-    }
-
-    // Specific Hours UI
-    if (els.valSpecificHours) els.valSpecificHours.textContent = state.specificHours;
-    if (els.btnHoursMinus) {
-      els.btnHoursMinus.disabled = state.specificHours <= PRICING_CONFIG.specificAreas.minHours;
-    }
-    if (els.btnHoursPlus) {
-      els.btnHoursPlus.disabled = state.specificHours >= PRICING_CONFIG.specificAreas.maxHours;
-    }
-    els.hourTierBtns.forEach((btn) => {
-      const h = parseInt(btn.getAttribute('data-hours-val'), 10);
-      btn.classList.toggle('active', h === state.specificHours);
-    });
 
     // 2. Update Stepper Values
     if (els.valBedrooms) els.valBedrooms.textContent = state.bedrooms;
@@ -991,7 +922,11 @@
       els.inputSqft.value = state.sqft;
     }
 
-    // 3. Update Step 3 Additional Information Checkboxes
+    // 3. Update Step 3 Additional Information Checkboxes & Sq-Ft-Scaled Pet Detailing Rate
+    if (els.addinfoPetsFeeLabel) {
+      const livePetsPrice = calc.petsUnitPrice || calcSqftScaledAddonPrice(PRICING_CONFIG.addons.pets, state.sqft);
+      els.addinfoPetsFeeLabel.textContent = `+$${livePetsPrice} · scales with ${state.sqft.toLocaleString()} sq ft`;
+    }
     els.addinfoOptionBtns.forEach((btn) => {
       const group = btn.getAttribute('data-addinfo-group');
       const val = btn.getAttribute('data-addinfo-val');
@@ -1018,13 +953,12 @@
       if (els.freqBadgeOvernight) els.freqBadgeOvernight.textContent = 'After-Hours';
       if (els.step4FlatRateText) {
         els.step4FlatRateText.textContent =
-          'Commercial Walkthrough Pricing: Choose your preferred facility cleaning schedule above, then pick a walkthrough time. The owner settles your custom quote with you at the walkthrough (50% deposit required in person once finalized).';
+          'Commercial Walkthrough: Pick your preferred schedule, then choose a walkthrough time. Custom quote settled on-site (50% deposit in person).';
       }
     } else {
       const biweeklyExtra = calcFrequencySurcharge(calc.basePrice, 'biweekly');
       const monthlyExtra = calcFrequencySurcharge(calc.basePrice, 'monthly');
       const onetimeExtra = calcFrequencySurcharge(calc.basePrice, 'onetime');
-      const overnightExtra = calcFrequencySurcharge(calc.basePrice, 'overnight');
 
       if (els.freqBadgeWeekly) els.freqBadgeWeekly.textContent = 'Anchor · $0';
       if (els.freqBadgeTurnover) els.freqBadgeTurnover.textContent = '$0 Extra';
@@ -1034,11 +968,11 @@
       if (els.freqBadgeOvernight) els.freqBadgeOvernight.textContent = 'After-Hours';
       if (els.step4FlatRateText) {
         els.step4FlatRateText.textContent =
-          'Weekly-Anchor Pricing: Weekly & Per Turnover keep our base rate ($0 extra). Less frequent visits add a schedule fee (Bi-Weekly +$30+, Monthly +$50+, One-Time +$65+). No online payment today — 50% deposit required in person.';
+          'Best Value: Weekly & Turnover keep our base rate ($0 extra). Less frequent visits add a small schedule fee. 50% deposit in person.';
       }
     }
 
-    // 5. Update Step 5 Add-on Quantities
+    // 5. Update Step 5 Add-on Quantities & Live Sq-Ft-Scaled Interior Windows Rate
     if (els.valFridge) els.valFridge.textContent = state.addons.fridge;
     if (els.btnFridgeMinus) els.btnFridgeMinus.disabled = state.addons.fridge <= 0;
     if (els.btnFridgePlus) els.btnFridgePlus.disabled = state.addons.fridge >= 5;
@@ -1060,25 +994,22 @@
     if (els.btnOvenPlus) els.btnOvenPlus.disabled = state.addons.oven >= 5;
     if (els.cardOven) els.cardOven.classList.toggle('has-quantity', state.addons.oven > 0);
 
-    if (els.valLaundry) els.valLaundry.textContent = state.addons.laundry;
-    if (els.btnLaundryMinus) els.btnLaundryMinus.disabled = state.addons.laundry <= 0;
-    if (els.btnLaundryPlus) els.btnLaundryPlus.disabled = state.addons.laundry >= 5;
-    if (els.cardLaundry) els.cardLaundry.classList.toggle('has-quantity', state.addons.laundry > 0);
-
-    if (els.valOrganizing) els.valOrganizing.textContent = state.addons.organizing;
-    if (els.btnOrganizingMinus) els.btnOrganizingMinus.disabled = state.addons.organizing <= 0;
-    if (els.btnOrganizingPlus) els.btnOrganizingPlus.disabled = state.addons.organizing >= 5;
-    if (els.cardOrganizing) els.cardOrganizing.classList.toggle('has-quantity', state.addons.organizing > 0);
-
     if (els.valDishes) els.valDishes.textContent = state.addons.dishes;
     if (els.btnDishesMinus) els.btnDishesMinus.disabled = state.addons.dishes <= 0;
     if (els.btnDishesPlus) els.btnDishesPlus.disabled = state.addons.dishes >= 5;
     if (els.cardDishes) els.cardDishes.classList.toggle('has-quantity', state.addons.dishes > 0);
 
-    if (els.valWindows) els.valWindows.textContent = state.addons.windows;
-    if (els.btnWindowsMinus) els.btnWindowsMinus.disabled = state.addons.windows <= 0;
-    if (els.btnWindowsPlus) els.btnWindowsPlus.disabled = state.addons.windows >= 30;
-    if (els.cardWindows) els.cardWindows.classList.toggle('has-quantity', state.addons.windows > 0);
+    const liveWindowsPrice = calc.windowsUnitPrice || calcSqftScaledAddonPrice(PRICING_CONFIG.addons.windows, state.sqft);
+    const windowsOn = state.addons.windows > 0;
+    if (els.badgeWindowsRate) {
+      els.badgeWindowsRate.textContent = `+$${liveWindowsPrice} (${state.sqft.toLocaleString()} sq ft)`;
+    }
+    if (els.btnWindowsToggle) {
+      els.btnWindowsToggle.classList.toggle('active', windowsOn);
+      els.btnWindowsToggle.setAttribute('aria-pressed', windowsOn ? 'true' : 'false');
+      els.btnWindowsToggle.textContent = windowsOn ? 'Added ✓' : 'Add';
+    }
+    if (els.cardWindows) els.cardWindows.classList.toggle('has-quantity', windowsOn);
 
     if (els.valPowerWash) els.valPowerWash.textContent = state.addons.powerWashWindows;
     if (els.btnPowerWashMinus) els.btnPowerWashMinus.disabled = state.addons.powerWashWindows <= 0;
@@ -1101,8 +1032,8 @@
     }
     if (els.quotePolicyCallout) {
       els.quotePolicyCallout.textContent = isCommercial
-        ? 'Deposit & Policy: Owner settles your custom quote at the walkthrough. 50% deposit required in person once finalized (no online payment today); returned checks incur a 10% fee.'
-        : 'Deposit & Policy: 50% deposit required in person at service (no online payment today). Weekly & Turnover keep our base rate; returned checks incur a 10% fee.';
+        ? 'Policy: Custom quote settled at walkthrough. All time blocks are flexible workload windows. 50% deposit in person; 10% fee on bounced checks.'
+        : 'Policy: 50% deposit in person (no online payment). All time blocks are flexible workload windows—crews finishing early may leave early. 10% fee on bounced checks.';
     }
     if (els.quotePriceLabel) {
       els.quotePriceLabel.textContent = isCommercial ? 'Walkthrough Pricing' : 'Estimated Total';
@@ -1120,6 +1051,20 @@
         priceParent.classList.remove('price-pulse');
         void priceParent.offsetWidth;
         priceParent.classList.add('price-pulse');
+      }
+    }
+    if (els.calculatorSection) {
+      if (hasInitialCalculatorRender) {
+        els.calculatorSection.classList.remove('calc-aura-pulse');
+        void els.calculatorSection.offsetWidth;
+        els.calculatorSection.classList.add('calc-aura-pulse');
+        if (auraPulseTimer) clearTimeout(auraPulseTimer);
+        auraPulseTimer = setTimeout(() => {
+          if (els.calculatorSection) els.calculatorSection.classList.remove('calc-aura-pulse');
+        }, 900);
+      } else {
+        els.calculatorSection.classList.add(`calc-aura-step-${state.wizardStep}`);
+        hasInitialCalculatorRender = true;
       }
     }
 
@@ -1218,19 +1163,6 @@
       }
     }
 
-    if (els.summarySpecificAreasRow && els.summarySpecificAreasVal) {
-      if (isSpecific) {
-        els.summarySpecificAreasRow.classList.remove('is-hidden');
-        const cleanedText = state.specificAreasText.trim();
-        els.summarySpecificAreasVal.textContent =
-          cleanedText.length > 0
-            ? `Level ${calc.specificAddonHours} (+$${calc.specificAddonPrice}): ${cleanedText}`
-            : `Level ${calc.specificAddonHours} (+$${calc.specificAddonPrice}) — Describe in Step 5`;
-      } else {
-        els.summarySpecificAreasRow.classList.add('is-hidden');
-      }
-    }
-
     if (els.summaryAddinfoRow && els.summaryAddinfoVal) {
       const info = state.additionalInfo;
       const hasAnyAddinfo = Boolean(
@@ -1318,8 +1250,6 @@
     } else if (category === 'airbnb') {
       state.serviceType = 'airbnb';
       state.frequency = 'turnover';
-    } else if (category === 'commercial') {
-      state.scopeMode = 'full';
     }
 
     updateUI();
@@ -1350,7 +1280,7 @@
       });
     });
 
-    // Step 2: Residential Tier Buttons (Standard Clean, Deep Clean — preserves Specific Areas Add-On)
+    // Step 2: Residential Tier Buttons (Standard Clean, Deep Clean)
     els.residentialTierBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         const tier = btn.getAttribute('data-res-tier');
@@ -1361,16 +1291,6 @@
       });
     });
 
-    // Step 5: Specific Areas Add-On Toggle Button (stacks +$50/hr on top of base service)
-    if (els.btnScopeSpecific) {
-      els.btnScopeSpecific.addEventListener('click', () => {
-        if (state.serviceCategory === 'commercial') return;
-        state.scopeMode = state.scopeMode === 'specific' ? 'full' : 'specific';
-        clearValidationErrors();
-        updateUI();
-      });
-    }
-
     // Step 2: Move-In/Out Property Type Buttons (House, Apartment, Condo, Townhome)
     els.propertyTypeBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1378,54 +1298,6 @@
         if (pType) {
           state.propertyType = pType;
           clearValidationErrors();
-          updateUI();
-        }
-      });
-    });
-
-    // Specific Areas Text Input
-    if (els.inputSpecificAreas) {
-      els.inputSpecificAreas.addEventListener('input', (e) => {
-        state.specificAreasText = String(e.target.value || '').slice(0, 180);
-        if (state.specificAreasText.trim().length > 0) {
-          state.step2ResidentialFulfilled = true;
-          clearValidationErrors();
-        }
-        updateUI();
-      });
-    }
-
-    // Specific Areas Hours Stepper & Pills
-    if (els.btnHoursMinus) {
-      els.btnHoursMinus.addEventListener('click', () => {
-        if (state.specificHours > PRICING_CONFIG.specificAreas.minHours) {
-          state.specificHours--;
-          state.scopeMode = 'specific';
-          state.step2ResidentialFulfilled = true;
-          updateUI();
-        }
-      });
-    }
-    if (els.btnHoursPlus) {
-      els.btnHoursPlus.addEventListener('click', () => {
-        if (state.specificHours < PRICING_CONFIG.specificAreas.maxHours) {
-          state.specificHours++;
-          state.scopeMode = 'specific';
-          state.step2ResidentialFulfilled = true;
-          updateUI();
-        }
-      });
-    }
-    els.hourTierBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const hrs = parseInt(btn.getAttribute('data-hours-val'), 10);
-        if (!isNaN(hrs)) {
-          state.specificHours = Math.min(
-            PRICING_CONFIG.specificAreas.maxHours,
-            Math.max(PRICING_CONFIG.specificAreas.minHours, hrs)
-          );
-          state.scopeMode = 'specific';
-          state.step2ResidentialFulfilled = true;
           updateUI();
         }
       });
@@ -1680,10 +1552,13 @@
       }
     };
 
-    bindStepper(els.btnLaundryMinus, els.btnLaundryPlus, 'laundry', 5);
-    bindStepper(els.btnOrganizingMinus, els.btnOrganizingPlus, 'organizing', 5);
     bindStepper(els.btnDishesMinus, els.btnDishesPlus, 'dishes', 5);
-    bindStepper(els.btnWindowsMinus, els.btnWindowsPlus, 'windows', 30);
+    if (els.btnWindowsToggle) {
+      els.btnWindowsToggle.addEventListener('click', () => {
+        state.addons.windows = state.addons.windows > 0 ? 0 : 1;
+        updateUI();
+      });
+    }
     bindStepper(els.btnPowerWashMinus, els.btnPowerWashPlus, 'powerWashWindows', 30);
 
     if (els.inputServiceDetails) {
@@ -1711,10 +1586,7 @@
         state.step4FrequencyFulfilled = false;
         state.step5Visited = false;
         state.propertyType = '';
-        state.scopeMode = 'full';
-        state.specificAreasText = '';
         state.serviceDetails = '';
-        state.specificHours = 1;
         state.bedrooms = 3;
         state.fullBaths = 2;
         state.halfBaths = 1;
@@ -1732,14 +1604,11 @@
           fridge: 0,
           fridgeDouble: 0,
           oven: 0,
-          laundry: 0,
-          organizing: 0,
           dishes: 0,
           windows: 0,
           powerWashWindows: 0,
           pets: 0
         };
-        if (els.inputSpecificAreas) els.inputSpecificAreas.value = '';
         if (els.inputServiceDetails) els.inputServiceDetails.value = '';
         clearValidationErrors();
         updateUI();
@@ -1751,13 +1620,7 @@
    * Public helper to allow Service Showcase Cards to pre-select a calculator service
    */
   window.selectCalculatorService = function (serviceKey) {
-    if (serviceKey === 'specific') {
-      selectServiceCategory('residential');
-      state.scopeMode = 'specific';
-      state.step2ResidentialFulfilled = true;
-      state.wizardStep = 5;
-      updateUI();
-    } else if (serviceKey === 'commercial') {
+    if (serviceKey === 'commercial') {
       selectServiceCategory('commercial');
       state.wizardStep = 4;
       updateUI();
@@ -1775,7 +1638,6 @@
       updateUI();
     } else if (serviceKey === 'deep' || serviceKey === 'standard') {
       selectServiceCategory('residential');
-      state.scopeMode = 'full';
       state.serviceType = serviceKey;
       state.step2ResidentialFulfilled = true;
       state.wizardStep = 2;
@@ -1789,17 +1651,12 @@
 
   /**
    * Public helper to allow the Booking Modal's "Edit Request" panel to adjust
-   * hours, service scope, additional home info, or appliance add-ons and
+   * service scope, additional home info, or custom add-ons and
    * immediately recalculate the live flat-rate estimate.
    */
   function applyQuoteAdjustments(patch) {
     if (!patch || typeof patch !== 'object') {
       return window.SmartsProCurrentQuote;
-    }
-
-    if (patch.scopeMode === 'full' || patch.scopeMode === 'specific') {
-      state.scopeMode = patch.scopeMode;
-      state.step2ResidentialFulfilled = true;
     }
 
     if (
@@ -1810,24 +1667,6 @@
     ) {
       state.serviceType = patch.serviceType;
       state.step2ResidentialFulfilled = true;
-    }
-
-    if (patch.specificHours !== undefined) {
-      const h = parseInt(patch.specificHours, 10);
-      if (!Number.isNaN(h)) {
-        state.specificHours = Math.min(
-          PRICING_CONFIG.specificAreas.maxHours,
-          Math.max(PRICING_CONFIG.specificAreas.minHours, h)
-        );
-        state.step2ResidentialFulfilled = true;
-      }
-    }
-
-    if (typeof patch.specificAreasText === 'string') {
-      state.specificAreasText = patch.specificAreasText.slice(0, 180);
-      if (els.inputSpecificAreas) {
-        els.inputSpecificAreas.value = state.specificAreasText;
-      }
     }
 
     if (patch.bedrooms !== undefined) {
@@ -1901,10 +1740,8 @@
         fridge: 5,
         fridgeDouble: 5,
         oven: 5,
-        laundry: 5,
-        organizing: 5,
         dishes: 5,
-        windows: 30,
+        windows: 1,
         powerWashWindows: 30
       };
       Object.entries(addonLimits).forEach(([addonKey, maxQty]) => {

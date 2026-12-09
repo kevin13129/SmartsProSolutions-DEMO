@@ -40,8 +40,6 @@
   const recapPropType = document.getElementById('modal-recap-proptype');
   const recapSpecsLabel = document.getElementById('modal-recap-specs-label');
   const recapSpecs = document.getElementById('modal-recap-specs');
-  const recapAreasRow = document.getElementById('modal-recap-areas-row');
-  const recapAreas = document.getElementById('modal-recap-areas');
   const recapAddinfoRow = document.getElementById('modal-recap-addinfo-row');
   const recapAddinfo = document.getElementById('modal-recap-addinfo');
   const recapFreq = document.getElementById('modal-recap-freq');
@@ -73,7 +71,6 @@
     deep: 'Deep Clean',
     moveinout: 'Move-In / Move-Out',
     airbnb: 'Airbnb / STR Turnover',
-    specific: 'Specific Areas Package',
     commercial: 'Commercial Walkthrough'
   };
 
@@ -90,6 +87,8 @@
   const BUSINESS_OPEN_MINUTES = 8 * 60; // 8:00 AM
   const BUSINESS_CLOSE_MINUTES = 16 * 60 + 30; // 4:30 PM
   const FULL_DAY_MINUTES = BUSINESS_CLOSE_MINUTES - BUSINESS_OPEN_MINUTES; // 510 min (8.5 hrs)
+  const SAME_DAY_LEAD_MINUTES = 120; // 2-hour notice in Central Time
+  const CALENDAR_POLL_INTERVAL_MS = 30 * 1000;
   const WINDOW_TIMINGS = Object.freeze({
     '08:00-11:00': { startMinutes: 8 * 60, endMinutes: 11 * 60 },
     '11:00-14:00': { startMinutes: 11 * 60, endMinutes: 14 * 60 },
@@ -98,6 +97,41 @@
     '21:00-01:00': { startMinutes: 21 * 60, endMinutes: 25 * 60 },
     '23:00-03:00': { startMinutes: 23 * 60, endMinutes: 27 * 60 }
   });
+
+  function calcSqftScaledAddonPrice(baseRate, sqft) {
+    const numericSqft = Math.max(400, Math.min(6000, Number(sqft) || 1000));
+    const scale = 1 + (Math.max(0, numericSqft - 1000) / 500) * 0.25;
+    return Math.round((Number(baseRate) || 0) * scale);
+  }
+
+  function getCentralTimePartsClient(now = new Date()) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(now);
+      const getPart = (type) => Number(parts.find((p) => p.type === type)?.value || 0);
+      const y = getPart('year');
+      const m = getPart('month');
+      const d = getPart('day');
+      const hh = getPart('hour') % 24;
+      const mm = getPart('minute');
+      return {
+        isoDate: formatYmdLocal(y, m, d),
+        totalMinutes: hh * 60 + mm
+      };
+    } catch {
+      return {
+        isoDate: formatYmdLocal(now.getFullYear(), now.getMonth() + 1, now.getDate()),
+        totalMinutes: now.getHours() * 60 + now.getMinutes()
+      };
+    }
+  }
 
   // Interactive Scheduler & Intake State
   const schedulerState = {
@@ -108,6 +142,10 @@
     wheelScrollTimer: null,
     wheelSuppressUntil: 0,
     wheelRafPending: false,
+    pollIntervalId: null,
+    serverTimeFormatted: '',
+    serverNowMinutes: null,
+    todayDate: '',
     maxAdvanceDate: '',
     maxAdvanceDateFormatted: '',
     upcomingBookings: [],
@@ -220,6 +258,18 @@
     const effectiveEnd = timing.endMinutes;
 
     if (!isCustomerOwnSlot) {
+      if (slot.status === 'CUTOFF_PASSED') {
+        return {
+          status: 'CUTOFF_PASSED',
+          selectable: false,
+          endMinutes: effectiveEnd,
+          endLabel: formatMinutesAsTime(effectiveEnd),
+          exceedsClose: false,
+          isFullDayExtension: false,
+          reasonText: slot.serviceLabel || 'Cutoff passed (2-hr notice)'
+        };
+      }
+
       if (slot.status === 'BOOKED') {
         return {
           status: 'BOOKED',
@@ -523,10 +573,8 @@
         rawState.serviceCategory === 'moveinout'
           ? rawState.propertyType || 'House'
           : rawState.propertyType || '',
-      scopeMode: rawState.scopeMode || 'full',
-      specificAreasText: String(rawState.specificAreasText || '').trim(),
+      scopeMode: 'full',
       serviceDetails: String(rawState.serviceDetails || '').trim(),
-      specificHours: Number(rawState.specificHours) || 1,
       bedrooms: Number(rawState.bedrooms) || 3,
       fullBaths: Number(rawState.fullBaths) || 2,
       halfBaths: Number(rawState.halfBaths) || 0,
@@ -538,10 +586,8 @@
         fridge: Number(rawState.addons?.fridge) || 0,
         fridgeDouble: Number(rawState.addons?.fridgeDouble) || 0,
         oven: Number(rawState.addons?.oven) || 0,
-        laundry: Number(rawState.addons?.laundry) || 0,
-        organizing: Number(rawState.addons?.organizing) || 0,
         dishes: Number(rawState.addons?.dishes) || 0,
-        windows: Number(rawState.addons?.windows) || 0,
+        windows: Number(rawState.addons?.windows) > 0 ? 1 : 0,
         powerWashWindows: Number(rawState.addons?.powerWashWindows) || 0,
         pets: normalizedAdditionalInfo.hasPets === 'yes' ? 1 : Number(rawState.addons?.pets) || 0
       }
@@ -575,9 +621,6 @@
     if (!quote) return;
 
     const isCommercial = quote.state.serviceCategory === 'commercial';
-    const isSpecific = !isCommercial && Boolean(quote.calculation.isSpecificAreas || quote.state.scopeMode === 'specific');
-    const specHrs = Math.max(1, Number(quote.state.specificHours) || 1);
-    const specPrice = specHrs * 50;
 
     if (modalBookingTitle) {
       modalBookingTitle.textContent = isCommercial
@@ -623,7 +666,6 @@
         const specsRow = recapSpecs.closest('.recap-row');
         if (specsRow) specsRow.classList.remove('is-stacked-specs');
       }
-      if (recapAreasRow) recapAreasRow.classList.add('is-hidden');
       if (recapAddinfoRow) recapAddinfoRow.classList.add('is-hidden');
       if (recapAddonsRow) recapAddonsRow.classList.add('is-hidden');
       if (recapTotalLabel) recapTotalLabel.textContent = 'Walkthrough Pricing';
@@ -635,24 +677,20 @@
         const specsRow = recapSpecs.closest('.recap-row');
         if (specsRow) specsRow.classList.add('is-stacked-specs');
       }
-      if (recapAreasRow) {
-        recapAreasRow.classList.toggle('is-hidden', !isSpecific);
-      }
-      if (recapAreas && isSpecific) {
-        const customText = (quote.state.specificAreasText || '').trim();
-        recapAreas.textContent = customText
-          ? `Level ${specHrs} (+$${specPrice}): ${customText}`
-          : `Level ${specHrs} (+$${specPrice}) — Describe areas below`;
-      }
       if (recapAddonsRow) recapAddonsRow.classList.remove('is-hidden');
       if (recapTotalLabel) recapTotalLabel.textContent = 'Estimated Quote:';
     }
+
+    const livePetsPrice =
+      Number(quote.calculation?.petsUnitPrice) || calcSqftScaledAddonPrice(35, quote.state.sqft);
+    const liveWindowsPrice =
+      Number(quote.calculation?.windowsUnitPrice) || calcSqftScaledAddonPrice(35, quote.state.sqft);
 
     if (recapAddinfoRow && recapAddinfo) {
       const info = quote.state.additionalInfo || {};
       const petsLabel =
         info.hasPets === 'yes' || quote.state.addons.pets > 0
-          ? 'Pets (+$35)'
+          ? `Pets (+$${livePetsPrice})`
           : info.hasPets === 'no'
             ? 'No Pets'
             : '';
@@ -716,30 +754,19 @@
     if (quote.state.addons.oven > 0) {
       addonParts.push(`${quote.state.addons.oven}x Inside Oven (from $61.88)`);
     }
-    if (quote.state.addons.laundry > 0) {
-      addonParts.push(
-        `${quote.state.addons.laundry}x Laundry Load${quote.state.addons.laundry > 1 ? 's' : ''} — Wash, dry, and fold (from $48.98/load)`
-      );
-    }
-    if (quote.state.addons.organizing > 0) {
-      addonParts.push(`${quote.state.addons.organizing}x Organizing per Area (from $29.60/area)`);
-    }
     if (quote.state.addons.dishes > 0) {
       addonParts.push(`${quote.state.addons.dishes}x Dishes (from $24.78)`);
     }
     if (quote.state.addons.windows > 0) {
-      addonParts.push(`${quote.state.addons.windows}x Windows (from $8 ea)`);
+      addonParts.push(`Interior Windows ($${liveWindowsPrice} · ${Number(quote.state.sqft).toLocaleString()} sq ft)`);
     }
     if (quote.state.addons.powerWashWindows > 0) {
       addonParts.push(
         `${quote.state.addons.powerWashWindows}x Power Wash Window Set${quote.state.addons.powerWashWindows > 1 ? 's' : ''} (from $25/set)`
       );
     }
-    if (isSpecific) {
-      addonParts.push(`Specific Areas (Level ${specHrs}, +$${specPrice})`);
-    }
     if (quote.state.addons.pets > 0) {
-      addonParts.push('Pet Detailing ($35 flat)');
+      addonParts.push(`Pet Detailing ($${livePetsPrice} · ${Number(quote.state.sqft).toLocaleString()} sq ft)`);
     }
     if (recapAddons) {
       if (
@@ -780,20 +807,20 @@
     if (recapPolicyRow && recapPolicy) {
       if (isCommercial) {
         recapPolicy.textContent = isOvernight
-          ? 'Tentative slot • Call (318) 564-4360 • Owner settles price at walkthrough • 50% deposit in person'
-          : 'Owner settles price at walkthrough • 50% deposit required in person • 10% bounced check fee';
+          ? 'Tentative night slot • Call (318) 564-4360 • Custom quote at walkthrough • All time blocks are flexible workload windows • 50% deposit in person'
+          : 'Custom quote at walkthrough • All time blocks are flexible workload windows • 50% deposit in person • 10% bounced check fee';
       } else {
         recapPolicy.textContent =
-          'No online payment today • 50% deposit required in person • 10% bounced check fee';
+          'No online payment • 50% deposit in person • All time blocks are flexible workload windows • 10% bounced check fee';
       }
     }
 
     if (intakePrimaryCopy) {
       intakePrimaryCopy.textContent = isOvernight
-        ? 'Overnight cleaning is a special request (owner settles price at walkthrough; 50% deposit required in person once finalized). Pick a tentative Mon–Fri night window, then call (318) 564-4360 to coordinate access & scope:'
+        ? 'Overnight is a special request (walkthrough quote; 50% deposit in person). Pick a Mon–Fri night slot, then call (318) 564-4360 to confirm access:'
         : isCommercial
-          ? 'Owner settles your custom quote at the walkthrough (50% deposit required in person once finalized). Prefer to book by phone? Call Mon–Fri, 8:00 AM – 4:30 PM:'
-          : 'No online payment today (50% deposit required in person). Prefer to book by phone? Call Mon–Fri, 8:00 AM – 4:30 PM:';
+          ? 'Custom quote settled at walkthrough (50% deposit in person). Prefer to call? Mon–Fri, 8:00 AM – 4:30 PM:'
+          : 'No online payment today (50% deposit in person). Prefer to call? Mon–Fri, 8:00 AM – 4:30 PM:';
     }
 
     if (
@@ -834,8 +861,8 @@
   function buildClientFallbackAvailability() {
     const dates = [];
     const upcoming = [];
-    const now = new Date();
-    const todayIso = formatYmdLocal(now.getFullYear(), now.getMonth() + 1, now.getDate());
+    const centralNow = getCentralTimePartsClient(new Date());
+    const todayIso = centralNow.isoDate;
 
     const [curYear, curMonth] = todayIso.split('-').map(Number);
     const nextYear = curMonth === 12 ? curYear + 1 : curYear;
@@ -859,7 +886,39 @@
       days: []
     });
 
-    let offset = 1;
+    const buildFallbackSlot = (slotId, label, shortLabel, isOvernight, holidayName, isToday) => {
+      if (holidayName) {
+        return {
+          slotId,
+          label,
+          shortLabel,
+          status: 'CLOSED_HOLIDAY',
+          isOvernight,
+          serviceLabel: `Closed (${holidayName})`
+        };
+      }
+      const timing = WINDOW_TIMINGS[slotId];
+      if (isToday && timing && centralNow.totalMinutes > timing.startMinutes - SAME_DAY_LEAD_MINUTES) {
+        return {
+          slotId,
+          label,
+          shortLabel,
+          status: 'CUTOFF_PASSED',
+          isOvernight,
+          serviceLabel: 'Cutoff passed (2-hr notice)'
+        };
+      }
+      return {
+        slotId,
+        label,
+        shortLabel,
+        status: 'AVAILABLE',
+        isOvernight,
+        serviceLabel: isOvernight ? 'Available (Tentative)' : 'Available'
+      };
+    };
+
+    let offset = 0;
     while (offset <= 65) {
       const iso = addDaysYmd(todayIso, offset);
       if (iso > endOfNextMonthIso) break;
@@ -867,96 +926,54 @@
       const dow = getDowUtc(iso);
       const holidayName = getHolidayNameUtc(iso);
       const monthKey = iso.slice(0, 7);
+      const isToday = iso === todayIso;
 
       if (dow >= 1 && dow <= 5) {
         const formatted = formatFullDateUtc(iso);
         const slots = [
-          {
-            slotId: '08:00-11:00',
-            label: 'Morning (8:00 AM – 11:00 AM)',
-            shortLabel: '8:00 AM – 11:00 AM',
-            status: holidayName ? 'CLOSED_HOLIDAY' : 'AVAILABLE',
-            serviceLabel: holidayName ? `Closed (${holidayName})` : 'Available'
-          },
-          {
-            slotId: '11:00-14:00',
-            label: 'Midday (11:00 AM – 2:00 PM)',
-            shortLabel: '11:00 AM – 2:00 PM',
-            status: holidayName ? 'CLOSED_HOLIDAY' : 'AVAILABLE',
-            serviceLabel: holidayName ? `Closed (${holidayName})` : 'Available'
-          },
-          {
-            slotId: '14:00-16:30',
-            label: 'Afternoon (2:00 PM – 4:30 PM)',
-            shortLabel: '2:00 PM – 4:30 PM',
-            status: holidayName ? 'CLOSED_HOLIDAY' : 'AVAILABLE',
-            serviceLabel: holidayName ? `Closed (${holidayName})` : 'Available'
-          }
+          buildFallbackSlot('08:00-11:00', 'Morning (8:00 AM – 11:00 AM)', '8:00 AM – 11:00 AM', false, holidayName, isToday),
+          buildFallbackSlot('11:00-14:00', 'Midday (11:00 AM – 2:00 PM)', '11:00 AM – 2:00 PM', false, holidayName, isToday),
+          buildFallbackSlot('14:00-16:30', 'Afternoon (2:00 PM – 4:30 PM)', '2:00 PM – 4:30 PM', false, holidayName, isToday)
         ];
 
         const overnightSlots = [
-          {
-            slotId: '18:00-22:00',
-            label: 'Evening Overnight (6:00 PM – 10:00 PM)',
-            shortLabel: '6:00 PM – 10:00 PM',
-            status: holidayName ? 'CLOSED_HOLIDAY' : 'AVAILABLE',
-            isOvernight: true,
-            serviceLabel: holidayName ? `Closed (${holidayName})` : 'Available (Tentative)'
-          },
-          {
-            slotId: '21:00-01:00',
-            label: 'Late Night Overnight (9:00 PM – 1:00 AM)',
-            shortLabel: '9:00 PM – 1:00 AM',
-            status: holidayName ? 'CLOSED_HOLIDAY' : 'AVAILABLE',
-            isOvernight: true,
-            serviceLabel: holidayName ? `Closed (${holidayName})` : 'Available (Tentative)'
-          },
-          {
-            slotId: '23:00-03:00',
-            label: 'Overnight Shift (11:00 PM – 3:00 AM)',
-            shortLabel: '11:00 PM – 3:00 AM',
-            status: holidayName ? 'CLOSED_HOLIDAY' : 'AVAILABLE',
-            isOvernight: true,
-            serviceLabel: holidayName ? `Closed (${holidayName})` : 'Available (Tentative)'
-          }
+          buildFallbackSlot('18:00-22:00', 'Evening Overnight (6:00 PM – 10:00 PM)', '6:00 PM – 10:00 PM', true, holidayName, isToday),
+          buildFallbackSlot('21:00-01:00', 'Late Night Overnight (9:00 PM – 1:00 AM)', '9:00 PM – 1:00 AM', true, holidayName, isToday),
+          buildFallbackSlot('23:00-03:00', 'Overnight Shift (11:00 PM – 3:00 AM)', '11:00 PM – 3:00 AM', true, holidayName, isToday)
         ];
 
-        slots.forEach((s) => {
-          if (s.status === 'BOOKED') {
-            upcoming.push({
-              date: iso,
-              dateFormatted: formatted,
-              slotId: s.slotId,
-              slotLabel: s.shortLabel,
-              serviceLabel: s.serviceLabel,
-              status: 'BOOKED',
-              isOvernight: false
-            });
+        const openSlotCount = slots.filter((s) => s.status === 'AVAILABLE').length;
+        const openOvernightSlotCount = overnightSlots.filter((s) => s.status === 'AVAILABLE').length;
+        const skipExpiredToday = isToday && !holidayName && openSlotCount === 0 && openOvernightSlotCount === 0;
+
+        if (!skipExpiredToday) {
+          const dayEntry = {
+            date: iso,
+            monthKey,
+            dateFormatted: formatted,
+            isToday,
+            slots,
+            overnightSlots,
+            openSlotCount,
+            openOvernightSlotCount,
+            holidayName: holidayName || null,
+            withinAdvanceWindow: !holidayName
+          };
+
+          if (monthsMap.has(monthKey)) {
+            monthsMap.get(monthKey).days.push(dayEntry);
           }
-        });
-
-        const dayEntry = {
-          date: iso,
-          monthKey,
-          dateFormatted: formatted,
-          slots,
-          overnightSlots,
-          openSlotCount: slots.filter((s) => s.status === 'AVAILABLE').length,
-          openOvernightSlotCount: overnightSlots.filter((s) => s.status === 'AVAILABLE').length,
-          holidayName: holidayName || null,
-          withinAdvanceWindow: !holidayName
-        };
-
-        if (monthsMap.has(monthKey)) {
-          monthsMap.get(monthKey).days.push(dayEntry);
-        }
-        if (!holidayName) {
-          dates.push(dayEntry);
+          if (!holidayName) {
+            dates.push(dayEntry);
+          }
         }
       }
       offset++;
     }
     return {
+      todayDate: todayIso,
+      serverNowMinutes: centralNow.totalMinutes,
+      serverTimeFormatted: formatMinutesAsTime(centralNow.totalMinutes),
       availableDates: dates,
       calendarMonths: Array.from(monthsMap.values()),
       maxAdvanceDate,
@@ -1047,7 +1064,6 @@
     const st = quote.state;
     const calc = quote.calculation;
     const isCommercial = st.serviceCategory === 'commercial';
-    const isSpecific = !isCommercial && st.scopeMode === 'specific';
     const confirmedQuote =
       schedulerState.viewMode === 'editing' && schedulerState.confirmedSubmission?.quote
         ? schedulerState.confirmedSubmission.quote
@@ -1101,43 +1117,8 @@
       refs.btnBathPlus.disabled = Boolean(confirmedQuote);
     }
 
-    if (refs.editSpecificCard) {
-      refs.editSpecificCard.classList.toggle('is-hidden', isCommercial);
-    }
-    const confirmedSpecificOn = Boolean(confirmedQuote && confirmedQuote.scopeMode === 'specific');
-    const minSpecificHours = confirmedSpecificOn
-      ? Math.max(1, Number(confirmedQuote.specificHours) || 1)
-      : 1;
-    if (refs.editSpecificToggleBtn) {
-      refs.editSpecificToggleBtn.classList.toggle('active', isSpecific);
-      refs.editSpecificToggleBtn.disabled = confirmedSpecificOn;
-      refs.editSpecificToggleBtn.setAttribute('aria-pressed', isSpecific ? 'true' : 'false');
-      refs.editSpecificToggleBtn.textContent = isSpecific
-        ? confirmedSpecificOn
-          ? 'Specific Areas Add-On: Locked On ✓ (Adjust Level Below)'
-          : 'Specific Areas Add-On: Included ✓ (Click to Remove)'
-        : '+ Add Specific Areas (Starting at +$50)';
-    }
-    if (refs.editSpecificFields) {
-      refs.editSpecificFields.classList.toggle('is-hidden', !isSpecific);
-    }
-    if (refs.editSpecificAreasInput && document.activeElement !== refs.editSpecificAreasInput) {
-      refs.editSpecificAreasInput.value = st.specificAreasText || '';
-    }
     if (refs.editServiceDetailsInput && document.activeElement !== refs.editServiceDetailsInput) {
       refs.editServiceDetailsInput.value = st.serviceDetails || '';
-    }
-
-    const hrs = Math.max(1, Number(st.specificHours) || 1);
-    if (refs.editHoursVal) {
-      const addonCost = hrs * 50;
-      refs.editHoursVal.textContent = `Level ${hrs} (+$${addonCost})`;
-    }
-    if (refs.btnHoursMinus) {
-      refs.btnHoursMinus.disabled = hrs <= minSpecificHours;
-    }
-    if (refs.btnHoursPlus) {
-      refs.btnHoursPlus.disabled = hrs >= 6;
     }
 
     if (refs.editBedVal) {
@@ -1147,6 +1128,11 @@
       refs.editBathVal.textContent = `${st.fullBaths} Full Bath (Locked)`;
     }
 
+    const livePetsPrice = calcSqftScaledAddonPrice(35, st.sqft);
+    const liveWindowsPrice = calcSqftScaledAddonPrice(35, st.sqft);
+    if (refs.editPetsLabel) {
+      refs.editPetsLabel.textContent = `Pets in Home (+$${livePetsPrice} · scales with ${Number(st.sqft || 1800).toLocaleString()} sq ft):`;
+    }
     const hasPetsYes = st.additionalInfo?.hasPets === 'yes' || st.addons?.pets > 0;
     const confirmedPetsYes = Boolean(
       confirmedQuote &&
@@ -1158,8 +1144,12 @@
       refs.petsBtnNo.setAttribute('aria-pressed', !hasPetsYes ? 'true' : 'false');
     }
     if (refs.petsBtnYes) {
+      refs.petsBtnYes.textContent = `Yes, Pets (+$${livePetsPrice})`;
       refs.petsBtnYes.classList.toggle('active', hasPetsYes);
       refs.petsBtnYes.setAttribute('aria-pressed', hasPetsYes ? 'true' : 'false');
+    }
+    if (refs.editWindowsName) {
+      refs.editWindowsName.textContent = `Interior Windows (+$${liveWindowsPrice} · ${Number(st.sqft || 1800).toLocaleString()} sq ft)`;
     }
 
     const activeCondition = st.additionalInfo?.condition || 'Average, normal use';
@@ -1172,21 +1162,20 @@
       });
     }
 
-    const syncAddonCtrl = (key, valEl, minusBtn) => {
+    const syncAddonCtrl = (key, valEl, minusBtn, plusBtn = null, maxQty = 5) => {
       const minFloor = confirmedQuote ? Number(confirmedQuote.addons?.[key]) || 0 : 0;
       const curVal = Number(st.addons?.[key]) || 0;
       if (valEl) valEl.textContent = `${curVal}`;
       if (minusBtn) minusBtn.disabled = curVal <= minFloor;
+      if (plusBtn) plusBtn.disabled = curVal >= maxQty;
     };
 
     syncAddonCtrl('fridge', refs.editFridgeVal, refs.btnFridgeMinus);
     syncAddonCtrl('fridgeDouble', refs.editFridgeDoubleVal, refs.btnFridgeDoubleMinus);
     syncAddonCtrl('oven', refs.editOvenVal, refs.btnOvenMinus);
-    syncAddonCtrl('laundry', refs.editLaundryVal, refs.btnLaundryMinus);
-    syncAddonCtrl('organizing', refs.editOrganizingVal, refs.btnOrganizingMinus);
     syncAddonCtrl('dishes', refs.editDishesVal, refs.btnDishesMinus);
-    syncAddonCtrl('windows', refs.editWindowsVal, refs.btnWindowsMinus);
-    syncAddonCtrl('powerWashWindows', refs.editPowerWashVal, refs.btnPowerWashMinus);
+    syncAddonCtrl('windows', refs.editWindowsVal, refs.btnWindowsMinus, refs.btnWindowsPlus, 1);
+    syncAddonCtrl('powerWashWindows', refs.editPowerWashVal, refs.btnPowerWashMinus, null, 30);
   }
 
   function validateContactField(fieldName, rawValue) {
@@ -1289,7 +1278,14 @@
       '21:00-01:00': '9:00 PM – 1:00 AM',
       '23:00-03:00': '11:00 PM – 3:00 AM'
     };
-    return labels[windowId] || windowId || '';
+    if (labels[windowId]) return labels[windowId];
+    const dynMatch = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(String(windowId || ''));
+    if (dynMatch) {
+      const startMin = parseInt(dynMatch[1], 10) * 60 + parseInt(dynMatch[2], 10);
+      const endMin = parseInt(dynMatch[3], 10) * 60 + parseInt(dynMatch[4], 10);
+      return `${formatMinutesAsTime(startMin)} – ${formatMinutesAsTime(endMin)}`;
+    }
+    return windowId || '';
   }
 
   function syncStickyFooterUI() {
@@ -1469,9 +1465,6 @@
 
     const q = confirmed.quote;
     const isCommercial = q.serviceCategory === 'commercial';
-    const isSpecific = !isCommercial && q.scopeMode === 'specific';
-    const specHrs = Math.max(1, Number(q.specificHours) || 1);
-    const specPrice = specHrs * 50;
     if (isCommercial) {
       addDetailRow('Service Scope:', 'Commercial & Offices (On-Site Walkthrough)', false);
     } else {
@@ -1482,19 +1475,17 @@
         `${tierLabel} • ${q.bedrooms} Bed, ${q.fullBaths} Full Bath, ${q.halfBaths} Half Bath${livingTxt} (${Number(q.sqft).toLocaleString()} sq ft)`,
         false
       );
-      if (isSpecific) {
-        addDetailRow(
-          'Specific Areas Add-On:',
-          `Level ${specHrs} (+$${specPrice})${q.specificAreasText ? `: ${q.specificAreasText}` : ''}`,
-          false
-        );
-      }
     }
+
+    const confirmedPetsPrice =
+      Number(confirmed.verifiedEstimate?.petsUnitPrice) || calcSqftScaledAddonPrice(35, q.sqft);
+    const confirmedWindowsPrice =
+      Number(confirmed.verifiedEstimate?.windowsUnitPrice) || calcSqftScaledAddonPrice(35, q.sqft);
 
     if (!isCommercial && q.additionalInfo) {
       const info = q.additionalInfo;
       const petsText =
-        info.hasPets === 'yes' || q.addons?.pets > 0 ? 'Yes (+$35 Pet Detailing)' : 'No Pets';
+        info.hasPets === 'yes' || q.addons?.pets > 0 ? `Yes (+$${confirmedPetsPrice} Pet Detailing)` : 'No Pets';
       addDetailRow(
         'Additional Home Info:',
         `Pets: ${petsText} • Condition: ${info.condition || 'Average, normal use'} • Last Cleaned: ${info.lastCleaned || '1-3 Months ago'}`,
@@ -1507,23 +1498,18 @@
       if (q.addons?.fridge > 0) addonItems.push(`${q.addons.fridge}x Single Fridge (from $54.99)`);
       if (q.addons?.fridgeDouble > 0) addonItems.push(`${q.addons.fridgeDouble}x Double Fridge (from $64.99)`);
       if (q.addons?.oven > 0) addonItems.push(`${q.addons.oven}x Inside Oven (from $61.88)`);
-      if (q.addons?.laundry > 0) {
-        addonItems.push(
-          `${q.addons.laundry}x Laundry Load${q.addons.laundry > 1 ? 's' : ''} — Wash, dry, and fold (from $48.98/load)`
-        );
-      }
-      if (q.addons?.organizing > 0) {
-        addonItems.push(`${q.addons.organizing}x Organizing per Area (from $29.60/area)`);
-      }
       if (q.addons?.dishes > 0) addonItems.push(`${q.addons.dishes}x Dishes (from $24.78)`);
-      if (q.addons?.windows > 0) addonItems.push(`${q.addons.windows}x Windows (from $8 ea)`);
+      if (q.addons?.windows > 0) {
+        addonItems.push(`Interior Windows ($${confirmedWindowsPrice} · ${Number(q.sqft).toLocaleString()} sq ft)`);
+      }
       if (q.addons?.powerWashWindows > 0) {
         addonItems.push(
           `${q.addons.powerWashWindows}x Power Wash Window Set${q.addons.powerWashWindows > 1 ? 's' : ''} (from $25/set)`
         );
       }
-      if (isSpecific) addonItems.push(`Specific Areas (Level ${specHrs}, +$${specPrice})`);
-      if (q.addons?.pets > 0) addonItems.push('Pet Hair & Detailing ($35 flat fee)');
+      if (q.addons?.pets > 0) {
+        addonItems.push(`Pet Hair & Detailing ($${confirmedPetsPrice} · ${Number(q.sqft).toLocaleString()} sq ft)`);
+      }
       addDetailRow(
         'Selected Add-Ons:',
         addonItems.length > 0 ? addonItems.join(', ') : 'None selected',
@@ -1607,7 +1593,7 @@
           ? 'Online changes lock 24 hours before arrival. Call (318) 564-4360 for last-minute changes. A 50% deposit is required in person.'
           : isCommercial
             ? 'Your walkthrough time is locked. The owner will settle your custom quote with you at the walkthrough (50% deposit required in person once finalized). Need to add facility notes? Click Edit Request up to 24 hours ahead (call (318) 564-4360 to reschedule).'
-            : 'Your time, base service, and home size are locked (50% deposit required in person). Need to add extra items or Specific Areas? Click Edit Request up to 24 hours ahead (call (318) 564-4360 for removals or rescheduling).'
+            : 'Your time, base service, and home size are locked (50% deposit required in person). Need to add extra items or notes? Click Edit Request up to 24 hours ahead (call (318) 564-4360 for removals or rescheduling).'
     );
 
     // 4. Action Buttons Row
@@ -1728,10 +1714,8 @@
           fridge: Math.max(Number(cq.addons?.fridge) || 0, Number(curState.addons?.fridge) || 0),
           fridgeDouble: Math.max(Number(cq.addons?.fridgeDouble) || 0, Number(curState.addons?.fridgeDouble) || 0),
           oven: Math.max(Number(cq.addons?.oven) || 0, Number(curState.addons?.oven) || 0),
-          laundry: Math.max(Number(cq.addons?.laundry) || 0, Number(curState.addons?.laundry) || 0),
-          organizing: Math.max(Number(cq.addons?.organizing) || 0, Number(curState.addons?.organizing) || 0),
           dishes: Math.max(Number(cq.addons?.dishes) || 0, Number(curState.addons?.dishes) || 0),
-          windows: Math.max(Number(cq.addons?.windows) || 0, Number(curState.addons?.windows) || 0),
+          windows: Math.min(1, Math.max(Number(cq.addons?.windows) || 0, Number(curState.addons?.windows) || 0)),
           powerWashWindows: Math.max(
             Number(cq.addons?.powerWashWindows) || 0,
             Number(curState.addons?.powerWashWindows) || 0
@@ -1740,16 +1724,6 @@
       };
       if (cq.additionalInfo?.hasPets === 'yes' || Number(cq.addons?.pets) > 0) {
         enforcedPatch.additionalInfo = { hasPets: 'yes' };
-      }
-      if (cq.scopeMode === 'specific') {
-        enforcedPatch.scopeMode = 'specific';
-        enforcedPatch.specificHours = Math.max(
-          Number(cq.specificHours) || 1,
-          Number(curState.specificHours) || 1
-        );
-        if (!curState.specificAreasText && cq.specificAreasText) {
-          enforcedPatch.specificAreasText = cq.specificAreasText;
-        }
       }
       if (!curState.serviceDetails && cq.serviceDetails) {
         enforcedPatch.serviceDetails = cq.serviceDetails;
@@ -2076,7 +2050,7 @@
       const petsLabel = createEl(
         'div',
         'scheduler-step-label',
-        'Pets in Home (+$35 flat fee):'
+        'Pets in Home (scales with sq ft):'
       );
       const petsGrid = createEl('div', 'edit-chip-grid');
       const petsBtnNo = createEl('button', 'edit-option-chip', 'No Pets ($0)');
@@ -2092,7 +2066,7 @@
       const petsBtnYes = createEl(
         'button',
         'edit-option-chip',
-        'Yes, Pets (+$35)'
+        'Yes, Pets (+$49)'
       );
       petsBtnYes.type = 'button';
       petsBtnYes.id = 'btn-edit-pets-yes';
@@ -2125,12 +2099,12 @@
       });
       addInfoGroup.append(petsLabel, petsGrid, condLabel, condGrid);
 
-      // Control Group 3: Custom Add-Ons (Starting-from items + Stackable Specific Areas Add-On)
+      // Control Group 3: Custom Add-Ons & Extra Notes
       const addonsGroup = createEl('div', 'edit-adjuster-group');
       const addonsLabel = createEl(
         'div',
         'scheduler-step-label',
-        'Add Extra Services or Details (confirmed items locked; prices starting from):'
+        'Add Extra Services or Details (confirmed items locked; Interior Windows scales with sq ft):'
       );
       const addonsGrid = createEl('div', 'edit-rooms-grid');
 
@@ -2158,7 +2132,7 @@
         stepRow.append(minusBtn, valEl, plusBtn);
         wrap.append(nameSpan, stepRow);
         addonsGrid.append(wrap);
-        return { valEl, minusBtn, plusBtn };
+        return { nameSpan, valEl, minusBtn, plusBtn };
       };
 
       const fridgeCtrl = buildAddonStepper('Single Fridge (from $54.99)', 'fridge', 'edit-fridge-val');
@@ -2168,18 +2142,13 @@
         'edit-fridge-double-val'
       );
       const ovenCtrl = buildAddonStepper('Inside Oven (from $61.88)', 'oven', 'edit-oven-val');
-      const laundryCtrl = buildAddonStepper(
-        'Laundry — Wash, dry & fold (from $48.98/load)',
-        'laundry',
-        'edit-laundry-val'
-      );
-      const organizingCtrl = buildAddonStepper(
-        'Organizing per Area (from $29.60/area)',
-        'organizing',
-        'edit-organizing-val'
-      );
       const dishesCtrl = buildAddonStepper('Dishes (from $24.78)', 'dishes', 'edit-dishes-val');
-      const windowsCtrl = buildAddonStepper('Windows (from $8 ea)', 'windows', 'edit-windows-val', 30);
+      const windowsCtrl = buildAddonStepper(
+        'Interior Windows (from $35 · scales with sq ft)',
+        'windows',
+        'edit-windows-val',
+        1
+      );
       const powerWashCtrl = buildAddonStepper(
         'Power Wash Window Sets (from $25/set)',
         'powerWashWindows',
@@ -2200,83 +2169,14 @@
       editServiceDetailsInput.type = 'text';
       editServiceDetailsInput.maxLength = 500;
       editServiceDetailsInput.autocomplete = 'off';
-      editServiceDetailsInput.placeholder = 'e.g., Extra baseboards, inside patio glass, laundry details...';
+      editServiceDetailsInput.placeholder = 'e.g., Extra baseboards, inside patio glass, cabinet fronts...';
       editServiceDetailsInput.addEventListener('input', (e) => {
         handleModalQuoteAdjustment({
           serviceDetails: String(e.target.value || '')
         });
       });
       editDetailsWrap.append(editDetailsLabel, editServiceDetailsInput);
-
-      // Specific Areas (Starting at +$50, Levels 1–6) Stackable Add-On Card
-      const editSpecificCard = createEl('div', 'edit-specific-addon-card');
-      const editSpecificTop = createEl('div', 'edit-specific-addon-top');
-      const editSpecificTitle = createEl(
-        'span',
-        'edit-addon-name',
-        'Specific Areas Add-On (Starting at +$50 · Levels 1–6)'
-      );
-      const editSpecificToggleBtn = createEl(
-        'button',
-        'edit-option-chip',
-        '+ Add Specific Areas (Starting at +$50)'
-      );
-      editSpecificToggleBtn.type = 'button';
-      editSpecificToggleBtn.id = 'btn-edit-specific-toggle';
-      editSpecificToggleBtn.addEventListener('click', () => {
-        if (schedulerState.confirmedSubmission?.quote?.scopeMode === 'specific') {
-          return;
-        }
-        const curMode = window.SmartsProCurrentQuote?.state?.scopeMode || 'full';
-        handleModalQuoteAdjustment({ scopeMode: curMode === 'specific' ? 'full' : 'specific' });
-      });
-      editSpecificTop.append(editSpecificTitle, editSpecificToggleBtn);
-
-      const editSpecificFields = createEl('div', 'edit-specific-fields is-hidden');
-      const hoursStepperWrap = createEl('div', 'edit-stepper-row');
-      const btnHoursMinus = createEl('button', 'edit-stepper-btn', '− 1 Level');
-      btnHoursMinus.type = 'button';
-      btnHoursMinus.id = 'btn-edit-hours-minus';
-      btnHoursMinus.addEventListener('click', () => {
-        const cq = schedulerState.confirmedSubmission?.quote;
-        const minHrs =
-          cq && cq.scopeMode === 'specific' ? Math.max(1, Number(cq.specificHours) || 1) : 1;
-        const cur = Number(window.SmartsProCurrentQuote?.state?.specificHours) || 1;
-        handleModalQuoteAdjustment({ scopeMode: 'specific', specificHours: Math.max(minHrs, cur - 1) });
-      });
-      const editHoursVal = createEl('strong', 'edit-stepper-val', 'Level 1 (+$50)');
-      editHoursVal.id = 'edit-hours-val';
-      const btnHoursPlus = createEl('button', 'edit-stepper-btn', '+ 1 Level');
-      btnHoursPlus.type = 'button';
-      btnHoursPlus.id = 'btn-edit-hours-plus';
-      btnHoursPlus.addEventListener('click', () => {
-        const cur = Number(window.SmartsProCurrentQuote?.state?.specificHours) || 1;
-        handleModalQuoteAdjustment({ scopeMode: 'specific', specificHours: Math.min(6, cur + 1) });
-      });
-      hoursStepperWrap.append(btnHoursMinus, editHoursVal, btnHoursPlus);
-
-      const editSpecificAreasLabel = createEl(
-        'label',
-        'intake-label',
-        'Specific Areas Description (Required when Specific Areas Add-On is enabled):'
-      );
-      editSpecificAreasLabel.setAttribute('for', 'edit-specific-areas-input');
-      const editSpecificAreasInput = createEl('input', 'intake-input');
-      editSpecificAreasInput.id = 'edit-specific-areas-input';
-      editSpecificAreasInput.type = 'text';
-      editSpecificAreasInput.maxLength = 180;
-      editSpecificAreasInput.autocomplete = 'off';
-      editSpecificAreasInput.placeholder = 'e.g., Patio, sunroom, garage sweep, extra playroom';
-      editSpecificAreasInput.addEventListener('input', (e) => {
-        handleModalQuoteAdjustment({
-          scopeMode: 'specific',
-          specificAreasText: String(e.target.value || '')
-        });
-      });
-
-      editSpecificFields.append(hoursStepperWrap, editSpecificAreasLabel, editSpecificAreasInput);
-      editSpecificCard.append(editSpecificTop, editSpecificFields);
-      addonsGroup.append(addonsLabel, addonsGrid, editDetailsWrap, editSpecificCard);
+      addonsGroup.append(addonsLabel, addonsGrid, editDetailsWrap);
 
       // Cancel Edit Button (return to Confirmation Card without resending)
       const cancelEditRow = createEl('div', 'edit-cancel-row');
@@ -2481,16 +2381,10 @@
       schedulerState.refs.btnBedPlus = btnBedPlus;
       schedulerState.refs.btnBathMinus = btnBathMinus;
       schedulerState.refs.btnBathPlus = btnBathPlus;
-      schedulerState.refs.editSpecificCard = editSpecificCard;
-      schedulerState.refs.editSpecificToggleBtn = editSpecificToggleBtn;
-      schedulerState.refs.editSpecificFields = editSpecificFields;
-      schedulerState.refs.editSpecificAreasInput = editSpecificAreasInput;
       schedulerState.refs.editServiceDetailsInput = editServiceDetailsInput;
-      schedulerState.refs.editHoursVal = editHoursVal;
-      schedulerState.refs.btnHoursMinus = btnHoursMinus;
-      schedulerState.refs.btnHoursPlus = btnHoursPlus;
       schedulerState.refs.editBedVal = editBedVal;
       schedulerState.refs.editBathVal = editBathVal;
+      schedulerState.refs.editPetsLabel = petsLabel;
       schedulerState.refs.petsBtnNo = petsBtnNo;
       schedulerState.refs.petsBtnYes = petsBtnYes;
       schedulerState.refs.conditionButtons = conditionButtons;
@@ -2500,14 +2394,12 @@
       schedulerState.refs.btnFridgeDoubleMinus = fridgeDoubleCtrl.minusBtn;
       schedulerState.refs.editOvenVal = ovenCtrl.valEl;
       schedulerState.refs.btnOvenMinus = ovenCtrl.minusBtn;
-      schedulerState.refs.editLaundryVal = laundryCtrl.valEl;
-      schedulerState.refs.btnLaundryMinus = laundryCtrl.minusBtn;
-      schedulerState.refs.editOrganizingVal = organizingCtrl.valEl;
-      schedulerState.refs.btnOrganizingMinus = organizingCtrl.minusBtn;
       schedulerState.refs.editDishesVal = dishesCtrl.valEl;
       schedulerState.refs.btnDishesMinus = dishesCtrl.minusBtn;
+      schedulerState.refs.editWindowsName = windowsCtrl.nameSpan;
       schedulerState.refs.editWindowsVal = windowsCtrl.valEl;
       schedulerState.refs.btnWindowsMinus = windowsCtrl.minusBtn;
+      schedulerState.refs.btnWindowsPlus = windowsCtrl.plusBtn;
       schedulerState.refs.editPowerWashVal = powerWashCtrl.valEl;
       schedulerState.refs.btnPowerWashMinus = powerWashCtrl.minusBtn;
       schedulerState.refs.intakeSection = intakeSection;
@@ -2619,15 +2511,18 @@
       }
     }
     if (calSubtitle) {
+      const liveClockSuffix = schedulerState.serverTimeFormatted
+        ? ` · Synced ${schedulerState.serverTimeFormatted} CT`
+        : '';
       if (isLockedEditMode) {
         calSubtitle.textContent =
           'Your time is locked. Add extras below, or call (318) 564-4360 to reschedule.';
       } else if (isOvernightMode) {
         calSubtitle.textContent =
-          'Mon–Fri nights (6:00 PM – 3:00 AM) · Tentative pending call at (318) 564-4360.';
+          `Mon–Fri nights (6:00 PM – 3:00 AM) · Tentative pending call at (318) 564-4360${liveClockSuffix}.`;
       } else {
         calSubtitle.textContent =
-          'Mon–Fri, 8:00 AM – 4:30 PM · Up to 1 month ahead.';
+          `Mon–Fri, 8:00 AM – 4:30 PM CT · Flexible windows across all times${liveClockSuffix}.`;
       }
     }
     if (overnightBanner) {
@@ -3088,9 +2983,11 @@
           ? !isCustomerOwnSlot
           : isCenteredUnavailableDay || !evalResult.selectable;
 
+        const isCutoff = evalResult.status === 'CUTOFF_PASSED';
+        const isEarlyOpening = Boolean(slot.isEarlyOpening && evalResult.selectable && !isUnavailable);
         const btn = createEl(
           'button',
-          `calendar-slot-btn${isSelected ? ' active' : ''}${isUnavailable ? ' is-booked' : ''}${isLockedEditMode ? ' is-locked-control' : ''}`
+          `calendar-slot-btn${isSelected ? ' active' : ''}${isUnavailable ? ' is-booked' : ''}${isCutoff ? ' is-cutoff' : ''}${isEarlyOpening ? ' is-early-opening' : ''}${isLockedEditMode ? ' is-locked-control' : ''}`
         );
         btn.type = 'button';
         btn.disabled = isLockedEditMode || isUnavailable;
@@ -3101,7 +2998,9 @@
         let statusText =
           isOvernightMode && evalResult.reasonText === 'Available'
             ? 'Tentative Night Slot (Call Owner Req.)'
-            : evalResult.reasonText;
+            : isEarlyOpening
+              ? 'Opened Early · 30-min heads-up'
+              : evalResult.reasonText;
         if (isLockedEditMode) {
           statusText = isCustomerOwnSlot
             ? 'Locked Appointment Window ✓'
@@ -3112,7 +3011,9 @@
           } else if (isSelected) {
             statusText = isOvernightMode
               ? 'Selected Tentative Night Slot ✓'
-              : 'Selected ✓';
+              : isEarlyOpening
+                ? 'Selected (Opened Early) ✓'
+                : 'Selected ✓';
           }
         }
         const statusRow = createEl('span', 'cal-slot-status', statusText);
@@ -3190,6 +3091,11 @@
         if (response && response.ok && response.data) {
           schedulerState.availableDates = response.data.availableDates || [];
           schedulerState.calendarMonths = response.data.calendarMonths || [];
+          schedulerState.todayDate = response.data.todayDate || '';
+          schedulerState.serverTimeFormatted = response.data.serverTimeFormatted || '';
+          schedulerState.serverNowMinutes = Number.isFinite(Number(response.data.serverNowMinutes))
+            ? Number(response.data.serverNowMinutes)
+            : null;
           schedulerState.maxAdvanceDate = response.data.maxAdvanceDate || '';
           schedulerState.maxAdvanceDateFormatted = response.data.maxAdvanceDateFormatted || '';
           schedulerState.upcomingBookings = response.data.upcomingBookings || [];
@@ -3210,6 +3116,9 @@
       const fallback = buildClientFallbackAvailability();
       schedulerState.availableDates = fallback.availableDates;
       schedulerState.calendarMonths = fallback.calendarMonths;
+      schedulerState.todayDate = fallback.todayDate || '';
+      schedulerState.serverTimeFormatted = fallback.serverTimeFormatted || '';
+      schedulerState.serverNowMinutes = fallback.serverNowMinutes ?? null;
       schedulerState.maxAdvanceDate = fallback.maxAdvanceDate;
       schedulerState.maxAdvanceDateFormatted = fallback.maxAdvanceDateFormatted;
       schedulerState.upcomingBookings = fallback.upcomingBookings;
@@ -3223,6 +3132,31 @@
           refreshBtn.textContent = 'Refresh Times';
         }
       }
+    }
+  }
+
+  function startCalendarAutoPoll() {
+    stopCalendarAutoPoll();
+    schedulerState.pollIntervalId = window.setInterval(() => {
+      if (!modalOverlay || !modalOverlay.classList.contains('open')) {
+        stopCalendarAutoPoll();
+        return;
+      }
+      if (
+        schedulerState.isSubmitting ||
+        schedulerState.isRefreshingCalendar ||
+        schedulerState.viewMode === 'confirmed'
+      ) {
+        return;
+      }
+      loadCalendarSchedule(false);
+    }, CALENDAR_POLL_INTERVAL_MS);
+  }
+
+  function stopCalendarAutoPoll() {
+    if (schedulerState.pollIntervalId !== null) {
+      window.clearInterval(schedulerState.pollIntervalId);
+      schedulerState.pollIntervalId = null;
     }
   }
 
@@ -3406,21 +3340,6 @@
     }
 
     const quotePayload = buildCurrentQuotePayload();
-    if (
-      quotePayload.serviceCategory !== 'commercial' &&
-      quotePayload.scopeMode === 'specific' &&
-      !quotePayload.specificAreasText
-    ) {
-      showIntakeStatus(
-        'error',
-        'Specific Areas Description Required',
-        'Please describe which extra areas you want cleaned for the Specific Areas Add-On (or click to remove it).'
-      );
-      if (refs.editSpecificAreasInput && schedulerState.viewMode === 'editing') {
-        refs.editSpecificAreasInput.focus();
-      }
-      return;
-    }
 
     const payload = {
       customer: {
@@ -3558,8 +3477,8 @@
           'Unable to Submit Estimate Request',
           (result && result.message) || 'Please check your information and try again.'
         );
-        if (result && result.code === 'SLOT_ALREADY_BOOKED') {
-          await loadCalendarSchedule();
+        if (result && (result.code === 'SLOT_ALREADY_BOOKED' || result.code === 'SAME_DAY_CUTOFF')) {
+          await loadCalendarSchedule(false);
         }
       }
     } finally {
@@ -3575,7 +3494,8 @@
       modalRecapToggle.setAttribute('aria-expanded', 'false');
     }
     refreshModalRecapUI();
-    loadCalendarSchedule();
+    loadCalendarSchedule(false);
+    startCalendarAutoPoll();
     syncAllContactValidationUI(false);
     updateSubmitButtonLockState();
 
@@ -3604,6 +3524,7 @@
   }
 
   function closeBookingModal() {
+    stopCalendarAutoPoll();
     if (modalOverlay) {
       modalOverlay.classList.remove('open');
       document.body.classList.remove('modal-open');

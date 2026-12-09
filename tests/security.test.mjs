@@ -8,7 +8,9 @@ import { build, root, output, publicFiles, deployment, headers } from '../script
 import { createPreviewServer } from '../scripts/preview.mjs';
 import {
   calculateAuthoritativeQuote,
+  calculateSqftScaledAddonPrice,
   createIntakeService,
+  getSqftScaleFactor,
   isSafeWebhookUrl,
   validateUsPhoneNanp,
   verifyEmailDomainHasMx
@@ -257,8 +259,6 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
       serviceType: 'standard',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 2,
       bedrooms: 4,
       fullBaths: 2,
       halfBaths: 1,
@@ -501,82 +501,45 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
     assert.equal(leapYearRes.status, 200);
     assert.equal(leapYearRes.body.appointment.preferredDate, '2028-02-29');
 
-    // 7b. Verify Specific Areas (+$50/hr) stacks on top of base services & 2000 sqft Standard ($250) and Deep ($330) quotes
-    const oneHrSpecificQuote = calculateAuthoritativeQuote({
-      serviceCategory: 'residential',
-      serviceType: 'standard',
-      propertyType: '',
-      scopeMode: 'specific',
-      specificAreasText: 'Kitchen counters and sink',
-      specificHours: 1,
-      bedrooms: 3,
-      fullBaths: 2,
-      halfBaths: 0,
-      sqft: 2000,
-      additionalInfo: { hasPets: 'no', lastCleaned: '1-3 Months ago', occupancy: 'Occupied, we live there', condition: 'Average, normal use' },
-      frequency: 'onetime',
-      addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
+    // 7b. Verify removed Specific Areas & Organizing fields fail closed, and 2000 sqft Standard ($325) and Deep ($429) one-time quotes hold
+    const removedSpecificMode = await intakeService.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...validPayload,
+        quote: { ...validPayload.quote, scopeMode: 'specific' }
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.0.15'
     });
-    assert.equal(oneHrSpecificQuote.basePrice, 250);
-    assert.equal(oneHrSpecificQuote.frequencySurcharge, 65);
-    assert.equal(oneHrSpecificQuote.specificAddonHours, 1);
-    assert.equal(oneHrSpecificQuote.specificAddonPrice, 50);
-    assert.equal(oneHrSpecificQuote.addonsTotal, 50);
-    assert.equal(oneHrSpecificQuote.totalEstimatedHours, 6);
-    assert.equal(oneHrSpecificQuote.grandTotal, 365);
+    assert.equal(removedSpecificMode.status, 400);
+    assert.equal(removedSpecificMode.body.code, 'INVALID_SCOPE_MODE');
 
-    const deepPlusSpecificQuote = calculateAuthoritativeQuote({
-      serviceCategory: 'residential',
-      serviceType: 'deep',
-      propertyType: '',
-      scopeMode: 'specific',
-      specificAreasText: 'Extra detail on master bath & kitchen backsplash',
-      specificHours: 2,
-      bedrooms: 3,
-      fullBaths: 2,
-      halfBaths: 0,
-      sqft: 2000,
-      additionalInfo: { hasPets: 'no', lastCleaned: '1-3 Months ago', occupancy: 'Occupied, we live there', condition: 'Average, normal use' },
-      frequency: 'onetime',
-      addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
+    const removedSpecificFields = await intakeService.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...validPayload,
+        quote: { ...validPayload.quote, specificAreasText: 'Patio', specificHours: 2 }
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.0.15'
     });
-    assert.equal(deepPlusSpecificQuote.basePrice, 330);
-    assert.equal(deepPlusSpecificQuote.frequencySurcharge, 86);
-    assert.equal(deepPlusSpecificQuote.specificAddonHours, 2);
-    assert.equal(deepPlusSpecificQuote.specificAddonPrice, 100);
-    assert.equal(deepPlusSpecificQuote.addonsTotal, 100);
-    assert.equal(deepPlusSpecificQuote.totalEstimatedHours, 7.5);
-    assert.equal(deepPlusSpecificQuote.grandTotal, 516);
+    assert.equal(removedSpecificFields.status, 400);
+    assert.equal(removedSpecificFields.body.code, 'INVALID_QUOTE_FIELDS');
 
-    const movePlusSpecificQuote = calculateAuthoritativeQuote({
-      serviceCategory: 'moveinout',
-      serviceType: 'moveinout',
-      propertyType: 'House',
-      scopeMode: 'specific',
-      specificAreasText: 'Garage sweep and patio doors',
-      specificHours: 1,
-      bedrooms: 3,
-      fullBaths: 2,
-      halfBaths: 0,
-      sqft: 2000,
-      additionalInfo: { hasPets: 'no', lastCleaned: '1-3 Months ago', occupancy: 'Empty / Unfurnished', condition: 'Average, normal use' },
-      frequency: 'onetime',
-      addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
+    const removedOrganizingAddon = await intakeService.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...validPayload,
+        quote: { ...validPayload.quote, addons: { ...validPayload.quote.addons, organizing: 1 } }
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.0.0.15'
     });
-    assert.equal(movePlusSpecificQuote.specificAddonHours, 1);
-    assert.equal(movePlusSpecificQuote.specificAddonPrice, 50);
-    assert.equal(
-      movePlusSpecificQuote.grandTotal,
-      movePlusSpecificQuote.basePrice + movePlusSpecificQuote.frequencySurcharge + 50
-    );
+    assert.equal(removedOrganizingAddon.status, 400);
+    assert.equal(removedOrganizingAddon.body.code, 'INVALID_ADDONS');
 
     const standard2000Quote = calculateAuthoritativeQuote({
       serviceCategory: 'residential',
       serviceType: 'standard',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 1,
       bedrooms: 3,
       fullBaths: 2,
       halfBaths: 0,
@@ -586,17 +549,15 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
       addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
     });
     assert.equal(standard2000Quote.basePrice, 250);
-    assert.equal(standard2000Quote.frequencySurcharge, 65);
+    assert.equal(standard2000Quote.frequencySurcharge, 75);
     assert.equal(standard2000Quote.totalEstimatedHours, 5);
-    assert.equal(standard2000Quote.grandTotal, 315);
+    assert.equal(standard2000Quote.grandTotal, 325);
 
     const deep2000Quote = calculateAuthoritativeQuote({
       serviceCategory: 'residential',
       serviceType: 'deep',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 1,
       bedrooms: 3,
       fullBaths: 2,
       halfBaths: 0,
@@ -606,11 +567,11 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
       addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
     });
     assert.equal(deep2000Quote.basePrice, 330);
-    assert.equal(deep2000Quote.frequencySurcharge, 86);
+    assert.equal(deep2000Quote.frequencySurcharge, 99);
     assert.equal(deep2000Quote.totalEstimatedHours, 5.5);
-    assert.equal(deep2000Quote.grandTotal, 416);
+    assert.equal(deep2000Quote.grandTotal, 429);
 
-    // 8. Valid weekly anchor request recalculates authoritative total ($275 base + $0 weekly surcharge + $54.99 fridge + $35 pets = $364.99),
+    // 8. Valid weekly anchor request recalculates authoritative total ($275 base + $0 weekly surcharge + $54.99 fridge + $49 sq-ft-scaled pets at 1,800 sq ft = $378.99),
     // sends automated email + .ics invite to smartsprosolutions@gmail.com, and locks the calendar slot!
     const idemKey = 'sps-test-idempotency-key-0001';
     const validRes = await fetch(`${base}/api/estimate-request`, {
@@ -627,10 +588,10 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
     const validData = await validRes.json();
     assert.equal(validData.success, true);
     assert.match(validData.referenceCode, /^SPS-[0-9A-F]{10}$/);
-    assert.equal(validData.verifiedEstimate.grandTotal, 364.99);
+    assert.equal(validData.verifiedEstimate.grandTotal, 378.99);
     assert.equal(validData.verifiedEstimate.basePrice, 275);
     assert.equal(validData.verifiedEstimate.frequencySurcharge, 0);
-    assert.equal(validData.verifiedEstimate.addonsTotal, 89.99);
+    assert.equal(validData.verifiedEstimate.addonsTotal, 103.99);
     assert.equal(validData.verifiedEstimate.pricingModel, 'WEEKLY_ANCHOR_HYBRID_PRICING');
     assert.match(validData.message, /50% deposit is required in person/i);
     assert.doesNotMatch(validData.message, /\bHours?\b/i);
@@ -642,6 +603,7 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
     assert.match(sentEmails[0].emailPackage.textBody, /Friendly golden retriever in backyard/);
     assert.match(sentEmails[0].emailPackage.textBody, /Privacy, Opt-Out & Data Deletion/i);
     assert.match(sentEmails[0].emailPackage.htmlBody, /Privacy, Opt-Out &amp; Data Deletion/i);
+    assert.match(sentEmails[0].emailPackage.textBody, /flexible workload windows/i);
     assert.match(sentEmails[0].emailPackage.icsContent, /BEGIN:VCALENDAR/);
     assert.match(sentEmails[0].emailPackage.icsContent, /DTSTART;TZID=America\/Chicago:20261106T080000/);
     assert.match(sentEmails[0].emailPackage.icsContent, /DTEND;TZID=America\/Chicago:20261106T110000/);
@@ -654,8 +616,9 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
     assert.match(sentEmails[0].emailPackage.htmlBody, /Finish Early/);
     assert.ok(sentEmails[0].emailPackage.customerConfirmation);
     assert.equal(sentEmails[0].emailPackage.customerConfirmation.to, 'jose.garcia@example.com');
-    assert.match(sentEmails[0].emailPackage.customerConfirmation.htmlBody, /\$364\.99/);
+    assert.match(sentEmails[0].emailPackage.customerConfirmation.htmlBody, /\$378\.99/);
     assert.match(sentEmails[0].emailPackage.customerConfirmation.htmlBody, /50% deposit is required in person/i);
+    assert.match(sentEmails[0].emailPackage.customerConfirmation.htmlBody, /flexible workload windows/i);
     assert.doesNotMatch(sentEmails[0].emailPackage.customerConfirmation.textBody, /Est\. Cleaning Time:/i);
     assert.doesNotMatch(sentEmails[0].emailPackage.customerConfirmation.htmlBody, /Est\. Cleaning Time:/i);
     assert.doesNotMatch(sentEmails[0].emailPackage.customerConfirmation.textBody, /finish-early/i);
@@ -724,9 +687,7 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
         ...validPayload,
         quote: {
           ...validPayload.quote,
-          scopeMode: 'specific',
-          specificHours: 4,
-          specificAreasText: 'Attempted overwrite without token'
+          addons: { ...validPayload.quote.addons, oven: 1 }
         }
       }),
       headers: { 'content-type': 'application/json' },
@@ -735,15 +696,13 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
     assert.equal(unverifiedSameEmailOverwriteRes.status, 409);
     assert.equal(unverifiedSameEmailOverwriteRes.body.code, 'SLOT_ALREADY_BOOKED');
 
-    // 11b. Same customer with their signed updateToken can edit their confirmed request to add Specific Areas (Level 4 = +$200) on top of base Standard Clean ($275) + Fridge ($54.99) + Pets ($35) = $564.99
+    // 11b. Same customer with their signed updateToken can edit their confirmed request to add Inside Oven (+$61.88) & Power Wash Window Sets (+$50.00) on top of base Standard Clean ($275) + Fridge ($54.99) + Pets ($49 at 1,800 sq ft) = $490.87
     const editedSameCustomerRes = await intakeService.processEstimateRequest({
       rawBody: JSON.stringify({
         ...validPayload,
         quote: {
           ...validPayload.quote,
-          scopeMode: 'specific',
-          specificHours: 4, // +Level 4 * $50 = +$200 add-on stacked on top of $275 base + $54.99 fridge + $35 pets = $564.99
-          specificAreasText: 'Kitchen, living room, and master bath'
+          addons: { ...validPayload.quote.addons, oven: 1, powerWashWindows: 2 }
         },
         updateToken: validData.updateToken
       }),
@@ -753,14 +712,13 @@ test('server intake API enforces SECURITY-ROADMAP Section 1 validation, price re
     assert.equal(editedSameCustomerRes.status, 200);
     assert.equal(editedSameCustomerRes.body.success, true);
     assert.equal(editedSameCustomerRes.body.verifiedEstimate.basePrice, 275);
-    assert.equal(editedSameCustomerRes.body.verifiedEstimate.specificAddonHours, 4);
-    assert.equal(editedSameCustomerRes.body.verifiedEstimate.specificAddonPrice, 200);
-    assert.equal(editedSameCustomerRes.body.verifiedEstimate.addonsTotal, 289.99);
-    assert.equal(editedSameCustomerRes.body.verifiedEstimate.grandTotal, 564.99);
+    assert.equal(editedSameCustomerRes.body.verifiedEstimate.addonsTotal, 215.87);
+    assert.equal(editedSameCustomerRes.body.verifiedEstimate.grandTotal, 490.87);
     const sameCustEditEmail = sentEmails[sentEmails.length - 1].emailPackage;
     assert.match(sameCustEditEmail.htmlBody, /Residential Standard Clean/);
     assert.match(sameCustEditEmail.htmlBody, /4 Bed, 2 Full Bath, 1 Half Bath/);
-    assert.match(sameCustEditEmail.htmlBody, /Specific Areas Add-On/);
+    assert.match(sameCustEditEmail.htmlBody, /Inside Oven Cleaning/);
+    assert.match(sameCustEditEmail.htmlBody, /Power Wash Window Sets/);
 
     // 12. Verify GET /api/calendar-availability now shows the initial date AND recurring weekly dates as BOOKED with zero customer PII
     const availAfter = await (await fetch(`${base}/api/calendar-availability`)).json();
@@ -861,8 +819,6 @@ test('fixed calendar time blocks, recurring monthly/weekly blocking, updateToken
       serviceType: 'deep',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 2,
       bedrooms: 3,
       fullBaths: 2,
       halfBaths: 0,
@@ -1088,26 +1044,26 @@ test('fixed calendar time blocks, recurring monthly/weekly blocking, updateToken
         makePayload({
           customer: { email: 'bob@example.com', firstName: 'Bob', lastName: 'Smith', phone: '(318) 555-0123' },
           appointment: { preferredDate: '2026-11-10', preferredWindow: '08:00-11:00' },
-          quote: { scopeMode: 'specific', specificHours: 2, specificAreasText: 'Kitchen and 1 bath' }
+          quote: { serviceType: 'standard' }
         })
       )
     });
     assert.equal(sameWindowConflictRes.status, 409);
     assert.equal((await sameWindowConflictRes.json()).code, 'SLOT_ALREADY_BOOKED');
 
-    const afternoonSpecificRes = await fetch(`${base}/api/estimate-request`, {
+    const afternoonBookingRes = await fetch(`${base}/api/estimate-request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(
         makePayload({
           customer: { email: 'carol@example.com', firstName: 'Carol', lastName: 'Jones', phone: '(318) 555-0144' },
           appointment: { preferredDate: '2026-11-10', preferredWindow: '14:00-16:30' },
-          quote: { scopeMode: 'specific', specificHours: 2, specificAreasText: 'Kitchen and 1 bath' }
+          quote: { serviceType: 'standard' }
         })
       )
     });
-    assert.equal(afternoonSpecificRes.status, 200);
-    const afternoonData = await afternoonSpecificRes.json();
+    assert.equal(afternoonBookingRes.status, 200);
+    const afternoonData = await afternoonBookingRes.json();
     assert.equal(afternoonData.appointment.scheduledEndLabel, '4:30 PM');
 
     // 3b. Monthly recurring clean on 2026-11-18 emits RRULE:FREQ=MONTHLY and blocks 2026-12-18
@@ -1153,6 +1109,7 @@ test('fixed calendar time blocks, recurring monthly/weekly blocking, updateToken
     assert.equal(badTokenPost.status, 400);
 
     // 4c. Advance clock to 9:20 AM CST on Tuesday 2026-11-10 (15:20Z) and confirm Finished Early Now
+    //     9:20 AM + 30-min owner heads-up buffer = 9:50 AM -> snaps cleanly to 10:00 AM (600)
     activeNow = new Date('2026-11-10T15:20:00Z');
     const finishNowRes = await fetch(`${base}/api/finish-early`, {
       method: 'POST',
@@ -1162,19 +1119,23 @@ test('fixed calendar time blocks, recurring monthly/weekly blocking, updateToken
     assert.equal(finishNowRes.status, 200);
     const finishNowData = await finishNowRes.json();
     assert.equal(finishNowData.success, true);
-    assert.equal(finishNowData.earlyEndLabel, '9:30 AM');
+    assert.equal(finishNowData.actualFinishLabel, '9:20 AM');
+    assert.equal(finishNowData.bufferMinutes, 30);
+    assert.equal(finishNowData.nextBookableStartLabel, '10:00 AM');
+    assert.equal(finishNowData.earlyEndLabel, '10:00 AM');
+    assert.ok(finishNowData.openWindowsNow.includes('10:00 AM – 1:00 PM'));
     assert.ok(finishNowData.openWindowsNow.includes('11:00 AM – 2:00 PM'));
     assert.equal(calendarActions.length, 1);
     assert.equal(calendarActions[0].action, 'finishEarly');
     assert.equal(calendarActions[0].releaseAll, false);
 
-    // 4d. busyIntervals now reflects 2026-11-10 morning block shortened to 570 (9:30 AM), leaving 11:00 AM free!
+    // 4d. busyIntervals now reflects 2026-11-10 morning block shortened to 600 (10:00 AM incl. 30-min buffer), leaving 10:00 AM & 11:00 AM free!
     const availAfterEarly = await (await fetch(`${base}/api/calendar-availability`)).json();
     const shortenedMorning = availAfterEarly.busyIntervals.find(
       b => b.date === '2026-11-10' && b.startMinutes === 480
     );
     assert.ok(shortenedMorning);
-    assert.equal(shortenedMorning.endMinutes, 570);
+    assert.equal(shortenedMorning.endMinutes, 600);
 
     // 4e. Also verify release_all on a future weekday (Thursday 2026-11-12) restores 08:00-11:00 to AVAILABLE in availableDates
     const thursdayRes = await fetch(`${base}/api/estimate-request`, {
@@ -1355,8 +1316,6 @@ test('remote Google Calendar webhook mode keeps same referenceCode across edits,
         serviceType: 'deep',
         propertyType: '',
         scopeMode: 'full',
-        specificAreasText: '',
-        specificHours: 1,
         bedrooms: 3,
         fullBaths: 2,
         halfBaths: 0,
@@ -1417,9 +1376,9 @@ test('remote Google Calendar webhook mode keeps same referenceCode across edits,
     assert.ok(webhookCalls[0].recurrence);
     assert.equal(webhookCalls[0].recurrence.isRecurring, true);
 
-    // Also test a Weekly recurring booking edited TWICE in a row (adding Specific Areas +$100 and Inside Oven +$80):
+    // Also test a Weekly recurring booking edited TWICE in a row (adding Power Wash Window Sets +$100 and Inside Oven +$61.88):
     // verifies previousFrequency='weekly' is sent for Code.gs in-place update, referenceCode stays identical,
-    // green + ADDED diff renders for Specific Areas Add-On, and base Deep Clean + specs remain intact.
+    // green + ADDED diff renders for Power Wash Window Sets, and base Deep Clean + specs remain intact.
     const weeklyInitialRes = await webhookService.processEstimateRequest({
       rawBody: JSON.stringify({
         ...basePayload,
@@ -1438,9 +1397,7 @@ test('remote Google Calendar webhook mode keeps same referenceCode across edits,
         quote: {
           ...basePayload.quote,
           frequency: 'weekly',
-          scopeMode: 'specific',
-          specificHours: 2,
-          specificAreasText: 'Pantry shelves and mudroom baseboards'
+          addons: { fridge: 0, fridgeDouble: 0, oven: 0, powerWashWindows: 4, pets: 0 }
         },
         updateToken: weeklyInitialRes.body.updateToken
       }),
@@ -1450,14 +1407,14 @@ test('remote Google Calendar webhook mode keeps same referenceCode across edits,
     assert.equal(weeklyEdit1Res.status, 200);
     assert.equal(weeklyEdit1Res.body.referenceCode, weeklyRef);
     assert.equal(weeklyEdit1Res.body.verifiedEstimate.basePrice, 330);
-    assert.equal(weeklyEdit1Res.body.verifiedEstimate.specificAddonPrice, 100);
+    assert.equal(weeklyEdit1Res.body.verifiedEstimate.addonsTotal, 100);
     assert.equal(weeklyEdit1Res.body.verifiedEstimate.grandTotal, 430);
     const weeklyEdit1Webhook = webhookCalls[webhookCalls.length - 1];
     assert.equal(weeklyEdit1Webhook.previousFrequency, 'weekly');
     assert.equal(weeklyEdit1Webhook.recurrence.frequency, 'weekly');
     assert.match(weeklyEdit1Webhook.htmlBody, /#16A34A/);
     assert.match(weeklyEdit1Webhook.htmlBody, /\+ ADDED/);
-    assert.match(weeklyEdit1Webhook.htmlBody, /Specific Areas Add-On \(Priority Focus\)/);
+    assert.match(weeklyEdit1Webhook.htmlBody, /Power Wash Window Sets/);
     assert.match(weeklyEdit1Webhook.htmlBody, /Residential Deep Clean/);
     assert.match(weeklyEdit1Webhook.htmlBody, /3 Bed, 2 Full Bath/);
 
@@ -1468,10 +1425,7 @@ test('remote Google Calendar webhook mode keeps same referenceCode across edits,
         quote: {
           ...basePayload.quote,
           frequency: 'weekly',
-          scopeMode: 'specific',
-          specificHours: 2,
-          specificAreasText: 'Pantry shelves and mudroom baseboards',
-          addons: { fridge: 0, fridgeDouble: 0, oven: 1, pets: 0 }
+          addons: { fridge: 0, fridgeDouble: 0, oven: 1, powerWashWindows: 4, pets: 0 }
         },
         updateToken: weeklyEdit1Res.body.updateToken
       }),
@@ -1539,7 +1493,7 @@ test('remote Google Calendar webhook mode keeps same referenceCode across edits,
   }
 });
 
-test('extra living room, service details validation/diffs, all 8 Starting From add-ons, and 50% in-person deposit policy work end-to-end', async () => {
+test('extra living room, service details validation/diffs, 6 Starting From add-ons with sq-ft scaled Interior Windows, Laundry & Organizing removal, and 50% in-person deposit policy work end-to-end', async () => {
   const fixedNow = new Date('2026-11-04T15:00:00Z');
   const sentEmails = [];
   const service = createIntakeService({
@@ -1553,15 +1507,13 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
     }
   });
 
-  // 1. Authoritative calculation checks: Extra Living Room (+0.5 hr) + all 8 custom add-ons with clean cent rounding
+  // 1. Authoritative calculation checks: Extra Living Room (+0.5 hr) + all 6 active custom add-ons with sq-ft scaled Interior Windows ($49 at 1,800 sq ft)
   const fullAddonsQuote = calculateAuthoritativeQuote({
     serviceCategory: 'residential',
     serviceType: 'standard',
     propertyType: '',
     scopeMode: 'full',
-    specificAreasText: '',
-    specificHours: 1,
-    serviceDetails: 'Please wipe baseboards in sunroom and fold spare linens.',
+    serviceDetails: 'Please wipe baseboards in sunroom and polish interior glass.',
     bedrooms: 3,
     fullBaths: 2,
     halfBaths: 1,
@@ -1573,17 +1525,16 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
       fridge: 1, // 54.99
       fridgeDouble: 1, // 64.99
       oven: 1, // 61.88
-      laundry: 1, // 48.98
-      organizing: 1, // 29.60
       dishes: 1, // 24.78
-      windows: 4, // 32.00
+      windows: 1, // 49.00 at 1,800 sq ft ($35 * 1.4)
       powerWashWindows: 2, // 50.00
       pets: 0
     }
   });
   assert.equal(fullAddonsQuote.basePrice, 275);
-  assert.equal(fullAddonsQuote.addonsTotal, 367.22);
-  assert.equal(fullAddonsQuote.grandTotal, 642.22);
+  assert.equal(fullAddonsQuote.windowsUnitPrice, 49);
+  assert.equal(fullAddonsQuote.addonsTotal, 305.64);
+  assert.equal(fullAddonsQuote.grandTotal, 580.64);
 
   const validBase = {
     customer: {
@@ -1602,8 +1553,6 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
       serviceType: 'standard',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 1,
       serviceDetails: 'Focus on living area baseboards and inside pantry shelves.',
       bedrooms: 3,
       fullBaths: 2,
@@ -1621,10 +1570,8 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
         fridge: 0,
         fridgeDouble: 0,
         oven: 0,
-        laundry: 1,
-        organizing: 1,
         dishes: 1,
-        windows: 30,
+        windows: 1,
         powerWashWindows: 0,
         pets: 0
       }
@@ -1632,7 +1579,7 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
     companyWebsite: ''
   };
 
-  // 2. Bounds & security rejections for extraLivingRooms, serviceDetails, and new add-ons
+  // 2. Bounds & security rejections for extraLivingRooms, serviceDetails, whole-home Interior Windows cap (0|1), and removed Laundry & Organizing keys
   const badLivingRes = await service.processEstimateRequest({
     rawBody: JSON.stringify({ ...validBase, quote: { ...validBase.quote, extraLivingRooms: 5 } }),
     headers: { 'content-type': 'application/json' },
@@ -1644,7 +1591,7 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
   const badWindowRes = await service.processEstimateRequest({
     rawBody: JSON.stringify({
       ...validBase,
-      quote: { ...validBase.quote, addons: { ...validBase.quote.addons, windows: 31 } }
+      quote: { ...validBase.quote, addons: { ...validBase.quote.addons, windows: 2 } }
     }),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.2.11'
@@ -1652,16 +1599,27 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
   assert.equal(badWindowRes.status, 400);
   assert.equal(badWindowRes.body.code, 'INVALID_ADDON_COUNTS');
 
-  const badLaundryRes = await service.processEstimateRequest({
+  const removedLaundryRes = await service.processEstimateRequest({
     rawBody: JSON.stringify({
       ...validBase,
-      quote: { ...validBase.quote, addons: { ...validBase.quote.addons, laundry: 6 } }
+      quote: { ...validBase.quote, addons: { ...validBase.quote.addons, laundry: 1 } }
     }),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.2.12'
   });
-  assert.equal(badLaundryRes.status, 400);
-  assert.equal(badLaundryRes.body.code, 'INVALID_ADDON_COUNTS');
+  assert.equal(removedLaundryRes.status, 400);
+  assert.equal(removedLaundryRes.body.code, 'INVALID_ADDONS');
+
+  const removedOrganizingRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...validBase,
+      quote: { ...validBase.quote, addons: { ...validBase.quote.addons, organizing: 1 } }
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.2.12'
+  });
+  assert.equal(removedOrganizingRes.status, 400);
+  assert.equal(removedOrganizingRes.body.code, 'INVALID_ADDONS');
 
   const tooLongDetailsRes = await service.processEstimateRequest({
     rawBody: JSON.stringify({
@@ -1696,16 +1654,16 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
   assert.equal(cardDetailsRes.status, 400);
   assert.equal(cardDetailsRes.body.code, 'SENSITIVE_DATA_REJECTED');
 
-  // 3. Valid submission saves extraLivingRooms, serviceDetails, new add-ons, and includes 50% deposit policy
+  // 3. Valid submission saves extraLivingRooms, serviceDetails, Interior Windows ($49 at 1,800 sq ft), and includes 50% deposit + flexible window policy
   const okRes = await service.processEstimateRequest({
     rawBody: JSON.stringify(validBase),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.2.20'
   });
   assert.equal(okRes.status, 200);
-  // 275 + 48.98 + 29.60 + 24.78 + (30 * 8 = 240) = 618.36
-  assert.equal(okRes.body.verifiedEstimate.addonsTotal, 343.36);
-  assert.equal(okRes.body.verifiedEstimate.grandTotal, 618.36);
+  // 275 + 24.78 + 49.00 = 348.78
+  assert.equal(okRes.body.verifiedEstimate.addonsTotal, 73.78);
+  assert.equal(okRes.body.verifiedEstimate.grandTotal, 348.78);
   assert.match(okRes.body.message, /50% deposit is required in person/i);
   assert.doesNotMatch(okRes.body.message, /\bHours?\b/i);
 
@@ -1715,12 +1673,12 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
   assert.match(initialEmail.textBody, /50% Deposit Required In Person/);
   assert.match(initialEmail.customerConfirmation.htmlBody, /Focus on living area baseboards and inside pantry shelves/);
   assert.match(initialEmail.customerConfirmation.htmlBody, /50% deposit is required in person/i);
-  assert.match(initialEmail.customerConfirmation.htmlBody, /Laundry Load — Wash, dry, and fold \(from \$48\.98\/load\)/);
-  assert.match(initialEmail.customerConfirmation.htmlBody, /Organizing per Area \(from \$29\.60\/area\)/);
+  assert.match(initialEmail.customerConfirmation.htmlBody, /Interior Windows \(\$49 scaled for 1,800 sq ft\)/);
+  assert.doesNotMatch(initialEmail.customerConfirmation.htmlBody, /Organizing per Area|Laundry/i);
   assert.doesNotMatch(initialEmail.customerConfirmation.htmlBody, /Est\. Cleaning Time:/i);
   assert.match(initialEmail.icsContent, /50% deposit required in person/i);
 
-  // 4. Editing via updateToken locks extraLivingRooms and prevents downgrading laundry/windows, while allowing additions & serviceDetails edits
+  // 4. Editing via updateToken locks extraLivingRooms and prevents downgrading Interior Windows, while allowing additions & serviceDetails edits
   const downgradeLivingRes = await service.processEstimateRequest({
     rawBody: JSON.stringify({
       ...validBase,
@@ -1733,20 +1691,20 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
   assert.equal(downgradeLivingRes.status, 400);
   assert.equal(downgradeLivingRes.body.code, 'DOWNGRADE_NOT_PERMITTED');
 
-  const downgradeLaundryRes = await service.processEstimateRequest({
+  const downgradeWindowsRes = await service.processEstimateRequest({
     rawBody: JSON.stringify({
       ...validBase,
       quote: {
         ...validBase.quote,
-        addons: { ...validBase.quote.addons, laundry: 0 }
+        addons: { ...validBase.quote.addons, windows: 0 }
       },
       updateToken: okRes.body.updateToken
     }),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.2.20'
   });
-  assert.equal(downgradeLaundryRes.status, 400);
-  assert.equal(downgradeLaundryRes.body.code, 'DOWNGRADE_NOT_PERMITTED');
+  assert.equal(downgradeWindowsRes.status, 400);
+  assert.equal(downgradeWindowsRes.body.code, 'DOWNGRADE_NOT_PERMITTED');
 
   const addPowerWashEdit = await service.processEstimateRequest({
     rawBody: JSON.stringify({
@@ -1762,7 +1720,7 @@ test('extra living room, service details validation/diffs, all 8 Starting From a
     clientIp: '10.0.2.20'
   });
   assert.equal(addPowerWashEdit.status, 200);
-  assert.equal(addPowerWashEdit.body.verifiedEstimate.grandTotal, 668.36);
+  assert.equal(addPowerWashEdit.body.verifiedEstimate.grandTotal, 398.78);
   const editedEmail = sentEmails[sentEmails.length - 1].emailPackage;
   assert.match(editedEmail.htmlBody, /Power Wash Window Sets/);
   assert.match(editedEmail.htmlBody, /from \$25\/set/);
@@ -1778,8 +1736,6 @@ test('weekly-anchor hybrid pricing, Commercial-only Overnight Mon-Fri tentative 
     serviceType: 'standard',
     propertyType: '',
     scopeMode: 'full',
-    specificAreasText: '',
-    specificHours: 1,
     bedrooms: 3,
     fullBaths: 2,
     halfBaths: 0,
@@ -1790,20 +1746,18 @@ test('weekly-anchor hybrid pricing, Commercial-only Overnight Mon-Fri tentative 
   });
   assert.equal(resBaseQuote('weekly').grandTotal, 250);
   assert.equal(resBaseQuote('weekly').frequencySurcharge, 0);
-  assert.equal(resBaseQuote('biweekly').frequencySurcharge, 30);
-  assert.equal(resBaseQuote('biweekly').grandTotal, 280);
-  assert.equal(resBaseQuote('monthly').frequencySurcharge, 50);
-  assert.equal(resBaseQuote('monthly').grandTotal, 300);
-  assert.equal(resBaseQuote('onetime').frequencySurcharge, 65);
-  assert.equal(resBaseQuote('onetime').grandTotal, 315);
+  assert.equal(resBaseQuote('biweekly').frequencySurcharge, 38);
+  assert.equal(resBaseQuote('biweekly').grandTotal, 288);
+  assert.equal(resBaseQuote('monthly').frequencySurcharge, 63);
+  assert.equal(resBaseQuote('monthly').grandTotal, 313);
+  assert.equal(resBaseQuote('onetime').frequencySurcharge, 75);
+  assert.equal(resBaseQuote('onetime').grandTotal, 325);
 
   const largeBaseQuote = (frequency) => calculateAuthoritativeQuote({
     serviceCategory: 'residential',
     serviceType: 'standard',
     propertyType: '',
     scopeMode: 'full',
-    specificAreasText: '',
-    specificHours: 1,
     bedrooms: 5,
     fullBaths: 4,
     halfBaths: 0,
@@ -1813,20 +1767,18 @@ test('weekly-anchor hybrid pricing, Commercial-only Overnight Mon-Fri tentative 
     addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 }
   });
   assert.equal(largeBaseQuote('weekly').grandTotal, 400);
-  assert.equal(largeBaseQuote('biweekly').frequencySurcharge, 48);
-  assert.equal(largeBaseQuote('biweekly').grandTotal, 448);
-  assert.equal(largeBaseQuote('monthly').frequencySurcharge, 80);
-  assert.equal(largeBaseQuote('monthly').grandTotal, 480);
-  assert.equal(largeBaseQuote('onetime').frequencySurcharge, 104);
-  assert.equal(largeBaseQuote('onetime').grandTotal, 504);
+  assert.equal(largeBaseQuote('biweekly').frequencySurcharge, 60);
+  assert.equal(largeBaseQuote('biweekly').grandTotal, 460);
+  assert.equal(largeBaseQuote('monthly').frequencySurcharge, 100);
+  assert.equal(largeBaseQuote('monthly').grandTotal, 500);
+  assert.equal(largeBaseQuote('onetime').frequencySurcharge, 120);
+  assert.equal(largeBaseQuote('onetime').grandTotal, 520);
 
   const airbnbTurnover = calculateAuthoritativeQuote({
     serviceCategory: 'airbnb',
     serviceType: 'airbnb',
     propertyType: '',
     scopeMode: 'full',
-    specificAreasText: '',
-    specificHours: 1,
     bedrooms: 3,
     fullBaths: 2,
     halfBaths: 0,
@@ -1844,8 +1796,6 @@ test('weekly-anchor hybrid pricing, Commercial-only Overnight Mon-Fri tentative 
     serviceType: 'commercial',
     propertyType: '',
     scopeMode: 'full',
-    specificAreasText: '',
-    specificHours: 1,
     bedrooms: 3,
     fullBaths: 2,
     halfBaths: 0,
@@ -2030,7 +1980,8 @@ test('weekly-anchor hybrid pricing, Commercial-only Overnight Mon-Fri tentative 
     clientIp: '10.0.1.14'
   });
   assert.equal(finishNightEarly.status, 200);
-  assert.equal(finishNightEarly.body.earlyEndLabel, '12:30 AM');
+  assert.equal(finishNightEarly.body.actualFinishLabel, '12:20 AM');
+  assert.equal(finishNightEarly.body.earlyEndLabel, '1:00 AM');
 
   // 5. Remote Google Calendar doGet sync marks overnight interval booked while preserving daytime availability
   const origFetch = globalThis.fetch;
@@ -2128,8 +2079,6 @@ test('Commercial Walkthrough updates emit METHOD:PUBLISH ICS, tolerate isolated 
         serviceType: 'commercial',
         propertyType: '',
         scopeMode: 'full',
-        specificAreasText: '',
-        specificHours: 1,
         bedrooms: 3,
         fullBaths: 2,
         halfBaths: 0,
@@ -2279,8 +2228,6 @@ test('proactive booking-loop, stale-token replay, injection, host-poisoning, web
       serviceType: 'standard',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 1,
       serviceDetails: '',
       bedrooms: 3,
       fullBaths: 2,
@@ -2300,42 +2247,42 @@ test('proactive booking-loop, stale-token replay, injection, host-poisoning, web
     companyWebsite: ''
   });
 
-  // 2. Injection guards on specificAreasText & serviceDetails (URLs, payment cards, HTML tags)
-  const phishSpecific = await service.processEstimateRequest({
+  // 2. Injection guards on serviceDetails (URLs, payment cards, HTML tags) & rejection of removed scopeMode='specific'
+  const phishDetails = await service.processEstimateRequest({
     rawBody: JSON.stringify(
       makeValid({
-        quote: { scopeMode: 'specific', specificHours: 1, specificAreasText: 'Check https://evil-phish.xyz/login' }
+        quote: { serviceDetails: 'Check https://evil-phish.xyz/login' }
       })
     ),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.5.1'
   });
-  assert.equal(phishSpecific.status, 400);
-  assert.equal(phishSpecific.body.code, 'PHISHING_LINK_REJECTED');
+  assert.equal(phishDetails.status, 400);
+  assert.equal(phishDetails.body.code, 'PHISHING_LINK_REJECTED');
 
-  const cardSpecific = await service.processEstimateRequest({
+  const cardDetails = await service.processEstimateRequest({
     rawBody: JSON.stringify(
       makeValid({
-        quote: { scopeMode: 'specific', specificHours: 1, specificAreasText: 'Card 4111-1111-1111-1111' }
+        quote: { serviceDetails: 'Card 4111-1111-1111-1111' }
       })
     ),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.5.1'
   });
-  assert.equal(cardSpecific.status, 400);
-  assert.equal(cardSpecific.body.code, 'SENSITIVE_DATA_REJECTED');
+  assert.equal(cardDetails.status, 400);
+  assert.equal(cardDetails.body.code, 'SENSITIVE_DATA_REJECTED');
 
-  const tagSpecific = await service.processEstimateRequest({
+  const rejectedSpecific = await service.processEstimateRequest({
     rawBody: JSON.stringify(
       makeValid({
-        quote: { scopeMode: 'specific', specificHours: 1, specificAreasText: '<img src=x onerror=alert(1)>' }
+        quote: { scopeMode: 'specific' }
       })
     ),
     headers: { 'content-type': 'application/json' },
     clientIp: '10.0.5.1'
   });
-  assert.equal(tagSpecific.status, 400);
-  assert.equal(tagSpecific.body.code, 'INVALID_SPECIFIC_AREAS');
+  assert.equal(rejectedSpecific.status, 400);
+  assert.equal(rejectedSpecific.body.code, 'INVALID_SCOPE_MODE');
 
   const tagDetails = await service.processEstimateRequest({
     rawBody: JSON.stringify(
@@ -2555,8 +2502,6 @@ test('anti-spam, anti-injection, Vercel body-getter safety, alias/phone rate-lim
       serviceType: 'standard',
       propertyType: '',
       scopeMode: 'full',
-      specificAreasText: '',
-      specificHours: 1,
       serviceDetails: '',
       bedrooms: 3,
       fullBaths: 2,
@@ -2824,6 +2769,319 @@ test('anti-spam, anti-injection, Vercel body-getter safety, alias/phone rate-lim
     globalThis.fetch = origFetch;
   }
 });
+
+test('sq-ft parallel add-on scaling, same-day 2-hr Central Time cutoff, live clock metadata, flexible window policy, and verified-owner Finish-Early burst & custom end-time editing work end-to-end', async () => {
+  // 1. Verify sq-ft scaling formula for Interior Windows ($35 base) & Pet Detailing ($35 base)
+  assert.equal(getSqftScaleFactor(800), 1);
+  assert.equal(getSqftScaleFactor(1000), 1);
+  assert.equal(getSqftScaleFactor(1800), 1.4);
+  assert.equal(getSqftScaleFactor(3000), 2);
+  assert.equal(getSqftScaleFactor(5000), 3);
+  assert.equal(calculateSqftScaledAddonPrice(35, 1000), 35);
+  assert.equal(calculateSqftScaledAddonPrice(35, 1500), 44);
+  assert.equal(calculateSqftScaledAddonPrice(35, 1800), 49);
+  assert.equal(calculateSqftScaledAddonPrice(35, 2000), 53);
+  assert.equal(calculateSqftScaledAddonPrice(35, 3000), 70);
+  assert.equal(calculateSqftScaledAddonPrice(35, 5000), 105);
+
+  const mansionQuote = calculateAuthoritativeQuote({
+    serviceCategory: 'residential',
+    serviceType: 'standard',
+    propertyType: '',
+    scopeMode: 'full',
+    bedrooms: 5,
+    fullBaths: 4,
+    halfBaths: 1,
+    sqft: 5000,
+    additionalInfo: { hasPets: 'yes', lastCleaned: '1-3 Months ago', occupancy: 'Occupied, we live there', condition: 'Average, normal use' },
+    frequency: 'weekly',
+    addons: { fridge: 0, fridgeDouble: 0, oven: 0, windows: 1, pets: 1 }
+  });
+  assert.equal(mansionQuote.sqftScale, 3);
+  assert.equal(mansionQuote.windowsUnitPrice, 105);
+  assert.equal(mansionQuote.petsUnitPrice, 105);
+  assert.equal(mansionQuote.addonsTotal, 210);
+
+  // 2. Verify Laundry, Organizing per Area, and Specific Areas Add-On are completely absent from public HTML
+  const indexHtml = await read('index.html');
+  assert.doesNotMatch(indexHtml, /addon-item-laundry|btn-laundry-plus|Laundry Load/i);
+  assert.doesNotMatch(indexHtml, /addon-item-organizing|btn-organizing-plus|Organizing per Area/i);
+  assert.doesNotMatch(indexHtml, /step5-specific-areas-block|btn-scope-specific|scope-panel-specific|Specific Areas Add-On|Priority Focus Level/i);
+  assert.match(indexHtml, /Interior Windows/);
+  assert.match(indexHtml, /flexible workload windows/i);
+
+  // 3. Same-day 2-hour Central Time cutoff & live server clock metadata
+  // Wednesday Nov 4, 2026 at 9:30 AM CST = 15:30:00Z
+  // Windows: 08:00-11:00 (passed), 11:00-14:00 (only 1.5h ahead -> CUTOFF_PASSED), 14:00-16:30 (4.5h ahead -> AVAILABLE)
+  let clock = new Date('2026-11-04T15:30:00Z');
+  const sentEmails = [];
+  const calendarActions = [];
+  const service = createIntakeService({
+    nowFn: () => clock,
+    includeBaselineSchedule: false,
+    rateLimitMax: 5,
+    finishEarlySecret: 'live-clock-and-owner-burst-secret-32-chars',
+    mailTransport: async (emailPackage, record, referenceCode) => {
+      sentEmails.push({ emailPackage, record, referenceCode });
+      return { delivered: true, provider: 'test-double' };
+    },
+    calendarActionTransport: async (payload) => {
+      calendarActions.push(payload);
+      return { delivered: true, provider: 'test-double' };
+    }
+  });
+
+  const avail = service.getCalendarAvailability();
+  assert.equal(avail.sameDayLeadMinutes, 120);
+  assert.equal(avail.serverNowMinutes, 570); // 9:30 AM CST
+  assert.match(avail.serverTimeFormatted, /9:30 AM/);
+  assert.match(avail.windowPolicy, /flexible workload windows/i);
+
+  const todayEntry = avail.availableDates.find(d => d.date === '2026-11-04');
+  assert.ok(todayEntry);
+  assert.equal(todayEntry.slots.find(s => s.slotId === '08:00-11:00').status, 'CUTOFF_PASSED');
+  assert.equal(todayEntry.slots.find(s => s.slotId === '11:00-14:00').status, 'CUTOFF_PASSED');
+  assert.equal(todayEntry.slots.find(s => s.slotId === '14:00-16:30').status, 'AVAILABLE');
+
+  const baseSameDayPayload = (preferredWindow) => ({
+    customer: {
+      firstName: 'Elena',
+      lastName: 'Vance',
+      phone: '(318) 555-0181',
+      email: 'elena.vance@example.com',
+      notes: ''
+    },
+    appointment: {
+      preferredDate: '2026-11-04',
+      preferredWindow
+    },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      sqft: 1800,
+      additionalInfo: { hasPets: 'no', lastCleaned: '1-3 Months ago', occupancy: 'Occupied, we live there', condition: 'Average, normal use' },
+      frequency: 'weekly',
+      addons: { fridge: 0, fridgeDouble: 0, oven: 0, windows: 1, pets: 0 }
+    },
+    companyWebsite: ''
+  });
+
+  // Same-day slot within 2 hours (11:00 AM at 9:30 AM) is rejected with 400 SAME_DAY_CUTOFF
+  const tooSoonRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(baseSameDayPayload('11:00-14:00')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.10.0.1'
+  });
+  assert.equal(tooSoonRes.status, 400);
+  assert.equal(tooSoonRes.body.code, 'SAME_DAY_CUTOFF');
+
+  // Same-day slot > 2 hours ahead (2:00 PM at 9:30 AM) succeeds!
+  const sameDayOk = await service.processEstimateRequest({
+    rawBody: JSON.stringify(baseSameDayPayload('14:00-16:30')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.10.0.2'
+  });
+  assert.equal(sameDayOk.status, 200);
+  assert.equal(sameDayOk.body.appointment.preferredDate, '2026-11-04');
+  assert.equal(sameDayOk.body.appointment.preferredWindow, '14:00-16:30');
+
+  // 4. Verified-owner Finish-Early burst (10 rapid edits must NOT hit 429) + Custom 15-min end-time selector
+  const finishToken = new URL(sentEmails[sentEmails.length - 1].emailPackage.finishEarlyUrl).searchParams.get('token');
+  const getPage = service.renderFinishEarlyPage(finishToken, { clientIp: '10.10.0.9' });
+  assert.equal(getPage.status, 200);
+  assert.match(getPage.html, /id="finish-early-custom-time"/);
+  assert.match(getPage.html, /id="btn-finish-custom"/);
+
+  // Invalid customEndMinutes (not 15-min step or out of bounds) returns 400 INVALID_CUSTOM_END_TIME
+  const badCustomMin = await service.processFinishEarlyRequest({
+    method: 'POST',
+    rawBody: JSON.stringify({ token: finishToken, mode: 'custom', customEndMinutes: 850 }), // 2:10 PM (not 15-min step)
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.10.0.9'
+  });
+  assert.equal(badCustomMin.status, 400);
+  assert.equal(badCustomMin.body.code, 'INVALID_CUSTOM_END_TIME');
+
+  // Run 10 rapid consecutive verified-owner Finish-Early custom end-time updates (old rate limit of 5 would have failed at #6!)
+  // Each custom finish time records actualFinishMinutes and reserves the automatic 30-min heads-up buffer (capped at original end 990)
+  const customTimes = [975, 960, 945, 930, 915, 900, 885, 870, 960, 930]; // 4:15 PM down to 2:30 PM, then back
+  for (const minutes of customTimes) {
+    const customRes = await service.processFinishEarlyRequest({
+      method: 'POST',
+      rawBody: JSON.stringify({ token: finishToken, mode: 'custom', customEndMinutes: minutes }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.10.0.9'
+    });
+    assert.equal(customRes.status, 200, `Expected 200 for verified owner custom finish edit at ${minutes}`);
+    assert.equal(customRes.body.success, true);
+    assert.equal(customRes.body.actualFinishMinutes, minutes);
+    assert.equal(customRes.body.earlyEndMinutes, Math.min(990, minutes + 30));
+  }
+  assert.equal(calendarActions.length, 10);
+  assert.equal(calendarActions[calendarActions.length - 1].actualFinishMinutes, 930);
+  assert.equal(calendarActions[calendarActions.length - 1].earlyEndMinutes, 960);
+
+  // Unverified/tampered Finish-Early POST flood still gets strictly blocked after 10 bad attempts
+  let badFloodRes = null;
+  for (let i = 0; i < 12; i++) {
+    badFloodRes = await service.processFinishEarlyRequest({
+      method: 'POST',
+      rawBody: JSON.stringify({ token: 'tampered.invalid.token', mode: 'now' }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.10.0.99'
+    });
+  }
+  assert.equal(badFloodRes.status, 429);
+  assert.ok(Number(badFloodRes.headers['Retry-After']) > 0);
+});
+
+test('18. Finish-Early 30-minute heads-up buffer (10:24 AM -> 11:00 AM unlock & dynamic 3-hr early slot) + all-times policy copy', async () => {
+  // 1. Verify index.html policy applies unambiguously to ALL scheduled time blocks (not just 8am-11am)
+  const html = await readFile(resolve(root, 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /such as 8:00 AM\s*[–-]\s*11:00 AM/i);
+  assert.match(html, /All scheduled appointment time blocks \(morning, midday, afternoon, and overnight\) are flexible workload windows/i);
+
+  // 2. Scenario A: Exact 10:24 AM CST example on an 8:00 AM - 11:00 AM job
+  const sentEmails = [];
+  let activeNow = new Date('2026-11-09T14:00:00Z'); // Monday 8:00 AM CST (book Tuesday 2026-11-10 morning)
+  const service = createIntakeService({
+    nowFn: () => activeNow,
+    includeBaselineSchedule: false,
+    finishEarlySecret: 'test-buffer-30-secret-key-32-chars-minimum',
+    mailTransport: async (emailPackage) => {
+      sentEmails.push(emailPackage);
+      return { delivered: true, provider: 'test-double' };
+    },
+    calendarActionTransport: async () => ({ delivered: true, provider: 'test-double' })
+  });
+
+  const makeReq = (email, preferredDate, preferredWindow) => ({
+    customer: { firstName: 'Casey', lastName: 'Brooks', phone: '(318) 555-0144', email, notes: '' },
+    appointment: { preferredDate, preferredWindow },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      sqft: 1800,
+      additionalInfo: { hasPets: 'no', lastCleaned: '1-3 Months ago', occupancy: 'Occupied, we live there', condition: 'Average, normal use' },
+      frequency: 'weekly',
+      addons: { fridge: 0, fridgeDouble: 0, oven: 0, windows: 0, pets: 0 }
+    },
+    companyWebsite: ''
+  });
+
+  const bookMorning = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makeReq('morning.client@example.com', '2026-11-10', '08:00-11:00')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.1'
+  });
+  assert.equal(bookMorning.status, 200);
+  const token = new URL(sentEmails[0].finishEarlyUrl).searchParams.get('token');
+
+  // Advance to Tuesday 2026-11-10 at 10:24 AM CST (16:24Z)
+  // Before Finish-Early, 11:00 AM - 2:00 PM is CUTOFF_PASSED because 10:24 AM is within the cold 2-hr notice window.
+  activeNow = new Date('2026-11-10T16:24:00Z');
+  const beforeAvail = service.getCalendarAvailability();
+  const tueBefore = beforeAvail.availableDates.find(d => d.date === '2026-11-10');
+  assert.equal(tueBefore.slots.find(s => s.slotId === '11:00-14:00').status, 'CUTOFF_PASSED');
+
+  // Owner clicks Finish Early Now at 10:24 AM -> +30 min buffer = 10:54 AM -> clean 11:00 AM next open start!
+  const fe1024 = await service.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token, mode: 'now' }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.2'
+  });
+  assert.equal(fe1024.status, 200);
+  assert.equal(fe1024.body.actualFinishLabel, '10:24 AM');
+  assert.equal(fe1024.body.bufferMinutes, 30);
+  assert.equal(fe1024.body.nextBookableStartLabel, '11:00 AM');
+  assert.ok(fe1024.body.openWindowsNow.includes('11:00 AM – 2:00 PM'));
+
+  // Calendar immediately unlocks 11:00 AM - 2:00 PM as AVAILABLE with isEarlyOpening: true
+  const afterAvail = service.getCalendarAvailability();
+  const tueAfter = afterAvail.availableDates.find(d => d.date === '2026-11-10');
+  const unlockedMidday = tueAfter.slots.find(s => s.slotId === '11:00-14:00');
+  assert.equal(unlockedMidday.status, 'AVAILABLE');
+  assert.equal(unlockedMidday.isEarlyOpening, true);
+
+  // At 10:35 AM CST (16:35Z — only 25 min before 11:00 AM), the 30-min heads-up buffer blocks booking 11:00 AM!
+  activeNow = new Date('2026-11-10T16:35:00Z');
+  const insideBufferRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makeReq('too.late@example.com', '2026-11-10', '11:00-14:00')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.3'
+  });
+  assert.equal(insideBufferRes.status, 400);
+  assert.equal(insideBufferRes.body.code, 'SAME_DAY_CUTOFF');
+
+  // At 10:26 AM CST (16:26Z — 34 min before 11:00 AM), a new customer CAN book 11:00 AM - 2:00 PM!
+  activeNow = new Date('2026-11-10T16:26:00Z');
+  const withinOpenRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makeReq('fast.booker@example.com', '2026-11-10', '11:00-14:00')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.4'
+  });
+  assert.equal(withinOpenRes.status, 200);
+  assert.equal(withinOpenRes.body.appointment.preferredWindow, '11:00-14:00');
+
+  // 3. Scenario B: Earlier Finish-Early (9:24 AM CST -> +30 min = 9:54 AM -> clean 10:00 AM - 1:00 PM dynamic 3-hr slot)
+  activeNow = new Date('2026-11-10T14:00:00Z');
+  const bookWed = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makeReq('wed.morning@example.com', '2026-11-11', '08:00-11:00')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.5'
+  });
+  assert.equal(bookWed.status, 200);
+  const wedToken = new URL(sentEmails[sentEmails.length - 1].finishEarlyUrl).searchParams.get('token');
+
+  activeNow = new Date('2026-11-11T15:24:00Z'); // Wednesday 9:24 AM CST
+  const fe924 = await service.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token: wedToken, mode: 'now' }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.6'
+  });
+  assert.equal(fe924.status, 200);
+  assert.equal(fe924.body.actualFinishLabel, '9:24 AM');
+  assert.equal(fe924.body.nextBookableStartLabel, '10:00 AM');
+  assert.ok(fe924.body.openWindowsNow.includes('10:00 AM – 1:00 PM'));
+
+  const wedAvail = service.getCalendarAvailability().availableDates.find(d => d.date === '2026-11-11');
+  const dynamicSlot = wedAvail.slots.find(s => s.slotId === '10:00-13:00');
+  assert.ok(dynamicSlot, 'Dynamic 3-hour early-opening slot 10:00-13:00 must appear');
+  assert.equal(dynamicSlot.status, 'AVAILABLE');
+  assert.equal(dynamicSlot.isEarlyOpening, true);
+
+  // Forged arbitrary window is STILL rejected with 400 INVALID_ARRIVAL_WINDOW
+  const forgedWin = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makeReq('forged@example.com', '2026-11-11', '09:30-12:30')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.7'
+  });
+  assert.equal(forgedWin.status, 400);
+  assert.equal(forgedWin.body.code, 'INVALID_ARRIVAL_WINDOW');
+
+  // Booking the real dynamic 10:00-13:00 early opening succeeds and immediately blocks overlapping 11:00-14:00!
+  const bookDynamic = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makeReq('early.bird@example.com', '2026-11-11', '10:00-13:00')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.20.0.8'
+  });
+  assert.equal(bookDynamic.status, 200);
+  assert.equal(bookDynamic.body.appointment.preferredWindow, '10:00-13:00');
+  const wedAfterBook = service.getCalendarAvailability().availableDates.find(d => d.date === '2026-11-11');
+  assert.equal(wedAfterBook.slots.find(s => s.slotId === '11:00-14:00').status, 'BOOKED');
+});
+
+
 
 
 

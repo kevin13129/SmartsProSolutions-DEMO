@@ -174,10 +174,10 @@ try {
   assert.equal(await evaluate('window.SmartsProCurrentQuote.state.wizardStep'), 3);
   assert.equal(await evaluate('document.getElementById("addinfo-group-pets").classList.contains("wizard-field-missing")'), true);
 
-  // Choose "Yes, we have pets" -> auto-adds flat $35 Pet Hair & Detailing fee (275 + 35 = 310)
+  // Choose "Yes, we have pets" -> auto-adds sq-ft-scaled Pet Hair & Detailing fee ($49 at 1,800 sq ft -> 275 + 49 = 324)
   await evaluate('document.getElementById("addinfo-pets-yes").click()');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.state.addons.pets'), 1);
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 310);
+  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 324);
 
   // Switch to "No pets" -> resets pets add-on to 0 ($275) and verify duplicate Step 5 pet card is removed
   await evaluate('document.getElementById("addinfo-pets-no").click()');
@@ -192,13 +192,13 @@ try {
   await evaluate('document.getElementById("btn-wizard-next").click()');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.state.wizardStep'), 4);
 
-  // Verify Residential hides Overnight option and applies Weekly-anchor hybrid schedule surcharges ($275 base -> +0 / +33 / +55 / +72)
+  // Verify Residential hides Overnight option and applies Weekly-anchor hybrid schedule surcharges ($275 base -> +0 / +41 / +69 / +83)
   assert.equal(await evaluate('document.getElementById("freq-card-overnight").classList.contains("is-hidden")'), true);
   assert.equal(await evaluate('document.querySelector(\'[data-freq="monthly"] .freq-name\').textContent'), 'Monthly');
   for (const [freq, surcharge, expectedTotal] of [
-    ['biweekly', 33, 308],
-    ['monthly', 55, 330],
-    ['onetime', 72, 347],
+    ['biweekly', 41, 316],
+    ['monthly', 69, 344],
+    ['onetime', 83, 358],
     ['weekly', 0, 275]
   ]) {
     await evaluate(`document.querySelector('[data-freq="${freq}"]').click()`);
@@ -219,52 +219,39 @@ try {
   assert.equal(await evaluate('window.SmartsProCurrentQuote.dispatchEnvelope.pricingModel'), 'WEEKLY_ANCHOR_HYBRID_PRICING');
   assert.equal(await evaluate('getComputedStyle(document.getElementById("summary-addons-row")).display'), 'flex');
 
-  // Verify Specific Areas lives inside Step 5 (Add-Ons) and not inside Step 2 (Property Details)
-  assert.equal(await evaluate('!!document.querySelector("#calc-step-2 #btn-scope-specific")'), false);
-  assert.equal(await evaluate('!!document.querySelector("#calc-step-2 #scope-panel-specific")'), false);
-  assert.equal(await evaluate('!!document.querySelector("#calc-step-5 #btn-scope-specific")'), true);
-  assert.equal(await evaluate('!!document.querySelector("#calc-step-5 #scope-panel-specific")'), true);
+  // Verify Organizing per Area and Specific Areas Add-On are completely removed from Step 2 and Step 5
+  assert.equal(await evaluate('document.getElementById("addon-item-organizing")'), null);
+  assert.equal(await evaluate('document.getElementById("step5-specific-areas-block")'), null);
+  assert.equal(await evaluate('document.getElementById("btn-scope-specific")'), null);
+  assert.equal(await evaluate('document.getElementById("scope-panel-specific")'), null);
 
-  // Advance to Step 5, check zero hours wording, test new add-ons + service details input, and Specific Areas toggle
+  // Advance to Step 5, check zero hours wording, test remaining add-ons + service details input
   await evaluate('document.getElementById("btn-wizard-next").click()');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.state.wizardStep'), 5);
   assert.doesNotMatch(await evaluate('document.getElementById("calc-step-5").textContent'), /\/hr|\bHours?\b/i);
   assert.match(await evaluate('document.getElementById("step5-deposit-note").textContent'), /50% deposit/i);
 
-  // Verify updated Step 5 add-on titles & unit descriptions, then test Laundry ($48.98/load), Organizing per Area ($29.60/area), Dishes ($24.78), Windows ($8), Power Wash Window Sets ($25/set)
-  assert.match(await evaluate('document.getElementById("addon-item-laundry").textContent'), /Starting from \$48\.98 per load/);
-  assert.match(await evaluate('document.getElementById("addon-item-laundry").textContent'), /Wash, dry, and fold/);
-  assert.match(await evaluate('document.getElementById("addon-item-organizing").textContent'), /Organizing per Area/);
-  assert.match(await evaluate('document.getElementById("addon-item-organizing").textContent'), /Starting from \$29\.60 per area/);
+  // Verify Laundry & Organizing are completely removed, Interior Windows scales by sq ft ($49 at 1,800 sq ft), and flexible arrival window copy is displayed
+  assert.equal(await evaluate('document.getElementById("addon-item-laundry")'), null);
+  assert.equal(await evaluate('document.getElementById("addon-item-organizing")'), null);
+  assert.match(await evaluate('document.getElementById("addon-item-windows").textContent'), /Interior Windows/);
+  assert.match(await evaluate('document.getElementById("badge-addon-windows-rate").textContent'), /\$49/);
   assert.match(await evaluate('document.getElementById("addon-item-powerwash").textContent'), /Power Wash Window Sets/);
   assert.match(await evaluate('document.getElementById("addon-item-powerwash").textContent'), /Starting from \$25 per set/);
-  await evaluate('document.getElementById("btn-laundry-plus").click()');
-  await evaluate('document.getElementById("btn-organizing-plus").click()');
+  assert.match(await evaluate('document.getElementById("step5-deposit-note").textContent'), /flexible workload windows/i);
   await evaluate('document.getElementById("btn-dishes-plus").click()');
-  await evaluate('document.getElementById("btn-windows-plus").click()');
+  await evaluate('document.getElementById("btn-windows-toggle").click()');
   await evaluate('document.getElementById("btn-powerwash-plus").click()');
-  // 329.99 + 48.98 + 29.60 + 24.78 + 8 + 25 = 466.35
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 466.35);
-  await evaluate('document.getElementById("btn-laundry-minus").click()');
-  await evaluate('document.getElementById("btn-organizing-minus").click()');
+  // 329.99 + 24.78 + 49.00 + 25.00 = 428.77
+  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 428.77);
   await evaluate('document.getElementById("btn-dishes-minus").click()');
-  await evaluate('document.getElementById("btn-windows-minus").click()');
+  await evaluate('document.getElementById("btn-windows-toggle").click()');
   await evaluate('document.getElementById("btn-powerwash-minus").click()');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 329.99);
 
-  // Test Details on what you may need done input box
+  // Test Extra Notes (Details on what you may need done) input box
   await evaluate('(() => { const d = document.getElementById("input-service-details"); d.value = "Inside kitchen pantry shelves"; d.dispatchEvent(new Event("input")); })()');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.state.serviceDetails'), 'Inside kitchen pantry shelves');
-
-  await evaluate('document.getElementById("btn-scope-specific").click()');
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.state.scopeMode'), 'specific');
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 379.99);
-  assert.equal(await evaluate('document.getElementById("summary-service-type").textContent'), 'Standard Clean');
-  await evaluate('document.getElementById("btn-wizard-next").click()');
-  assert.equal(await evaluate('document.getElementById("specific-areas-input-group").classList.contains("wizard-field-missing")'), true);
-  await evaluate('document.getElementById("btn-scope-specific").click()');
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.state.scopeMode'), 'full');
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 329.99);
 
   for (const [input, expected] of [['-100', 400], ['999999', 6000], ['', 400], ['1800', 1800]]) {
     await evaluate(`(() => { const field = document.getElementById('input-sqft'); field.value = ${JSON.stringify(input)}; field.dispatchEvent(new Event('input')); })()`);
@@ -336,14 +323,13 @@ try {
   assert.equal(await evaluate('document.getElementById("booking-modal-overlay").classList.contains("open")'), false);
   assert.equal(await evaluate('window.SmartsProCurrentQuote.state.wizardStep'), 2);
 
-  // Re-open with long unbroken Specific Areas text and verify zero horizontal modal overflow + initial focus target
-  await evaluate('document.getElementById("btn-scope-specific").click()');
-  await evaluate('(() => { const el = document.getElementById("input-specific-areas"); el.value = "testing area, " + "d".repeat(140); el.dispatchEvent(new Event("input")); })()');
+  // Re-open with long unbroken Extra Notes text and verify zero horizontal modal overflow + initial focus target
+  await evaluate('(() => { const el = document.getElementById("input-service-details"); el.value = "testing details, " + "d".repeat(140); el.dispatchEvent(new Event("input")); })()');
   await evaluate('document.getElementById("btn-book-quote-now").click()');
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.equal(await evaluate('document.activeElement.id'), 'modal-close-btn', await evaluate(`JSON.stringify({ active: document.activeElement.outerHTML.slice(0, 150), modalVisibility: getComputedStyle(document.getElementById('booking-modal-overlay')).visibility, buttonVisibility: getComputedStyle(document.getElementById('modal-close-btn')).visibility, rect: document.getElementById('modal-close-btn').getBoundingClientRect().toJSON() })`));
   assert.equal(await evaluate('document.getElementById("booking-modal-container").scrollWidth <= document.getElementById("booking-modal-container").clientWidth + 1'), true);
-  await evaluate('document.getElementById("btn-scope-specific").click()');
+  await evaluate('(() => { const el = document.getElementById("input-service-details"); el.value = ""; el.dispatchEvent(new Event("input")); })()');
   await evaluate('document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}))');
   assert.equal(await evaluate('document.getElementById("booking-modal-overlay").classList.contains("open")'), false);
 
