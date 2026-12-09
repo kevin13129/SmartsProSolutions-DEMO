@@ -1,6 +1,6 @@
 # Security handoff: read this first
 
-Last updated: **2026-12-01**. This is the quick entry point for future models and
+Last updated: **2026-12-08**. This is the quick entry point for future models and
 developers. Detailed controls live in the linked baseline and roadmap; keep
 those documents authoritative rather than duplicating their full requirements.
 
@@ -37,8 +37,9 @@ those documents authoritative rather than duplicating their full requirements.
     - Verified `updateToken` edits use overlap matching against remote Google Calendar (`gcal`) intervals so varying calendar event end times on the customer's locked date/window never trigger false `409 SLOT_ALREADY_BOOKED` errors.
     - Customers receive a reset `[UPDATED APPOINTMENT]` receipt email listing their additions/updates, `Previous Total`, `Updated Total`, all current options/add-ons, locked appointment date/time block, and `.ics` calendar attachment (with zero owner-only Finish-Early links).
   - **Fail-Closed Delivery Boundary & Zero-Leak Fallback**: If neither `RESEND_API_KEY` nor `EMAIL_WEBHOOK_URL` is configured (`503 EMAIL_PROVIDER_UNCONFIGURED`), if an Apps Script webhook returns HTML instead of JSON, or if Apps Script reports `customerEmailSent !== true` (`502 EMAIL_DISPATCH_FAILED`), `/api/estimate-request` fails closed with an `ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE` banner and a Retry button when no confirmed `updateToken` exists, and returns a scrubbed pre-addressed `mailto:` link (never containing owner-only Finish-Early URLs) and `.ics` calendar download.
-    - **Proactive Booking-Loop, Replay, Injection & Webhook Hardening (`2026-12-01`)**: Online edits per booking are capped at `5` (`400 MAX_UPDATES_REACHED`) with tighter edit burst throttling (`10 / 10 min` per booking ref and per IP), replayed older `updateToken`s that try to roll back a confirmed upgrade are blocked (`409 STALE_UPDATE_TOKEN`), `specificAreasText` and `serviceDetails` enforce the same URL/phishing, payment-card, and `<`/`>` guards as contact notes, owner Finish-Early URLs always use `PUBLIC_SITE_URL` or the canonical production origin (never untrusted `Origin`/`X-Forwarded-Host`), API endpoints resolve client IPs from trusted Vercel edge headers (`x-vercel-forwarded-for` / `x-real-ip`), in-memory rate-limit/idempotency maps prune automatically, and Apps Script (`2026-12-v7`) supports HMAC-SHA256 `webhookAuth` verification via `WEBHOOK_SECRET` Script Property matching Vercel's `EMAIL_WEBHOOK_SECRET`.
-- Security and intake changes are implemented and tested locally. **Pending live Vercel deploy and Apps Script `Manage deployments` update to `2026-12-v7` on the owner's Google account.**
+    - **Proactive Booking-Loop, Replay, Injection & Webhook Hardening (`2026-12-01`)**: Online edits per booking are capped at `5` (`400 MAX_UPDATES_REACHED`) with tighter edit burst throttling (`10 / 10 min` per booking ref and per IP), replayed older `updateToken`s that try to roll back a confirmed upgrade are blocked (`409 STALE_UPDATE_TOKEN`), `specificAreasText` and `serviceDetails` enforce the same URL/phishing, payment-card, and `<`/`>` guards as contact notes, owner Finish-Early URLs always use `PUBLIC_SITE_URL` or the canonical production origin (never untrusted `Origin`/`X-Forwarded-Host`), API endpoints resolve client IPs from trusted Vercel edge headers (`x-vercel-forwarded-for` / `x-real-ip`), in-memory rate-limit/idempotency maps prune automatically, and Apps Script (`2026-12-v7`+) supports HMAC-SHA256 `webhookAuth` verification via `WEBHOOK_SECRET` Script Property matching Vercel's `EMAIL_WEBHOOK_SECRET`.
+    - **Anti-Spam, Anti-Injection, Transport & Quota Hardening (`2026-12-08`)**: Shared `readBoundedBody(req)` streams raw HTTP bodies without invoking Vercel's lazy `req.body` getter first and fast-rejects oversized `Content-Length` headers (`413`); per-contact rate limiting canonicalizes `+tag` sub-addressing and Gmail dot aliases (`canonicalizeEmailForRateLimit`) and enforces a dedicated **per-phone rate limit** (`phone:<10-digits>`) to block mail-bombing and alias-rotation spam; no-op `updateToken` edits (`computeBookingChangeItems === 0`) are rejected (`400 NO_CHANGES_DETECTED`); `customer.notes` now blocks `<`/`>` HTML tags (preventing markup injection into Google Calendar event descriptions); all text inputs block Unicode Bidirectional override & zero-width spoofing characters (`U+200B–U+200F`, `U+202A–U+202E`, `U+2060–U+2069`, `U+FEFF`); URL/phishing detection blocks bare spam domains, obfuscated `[dot]` domains, and BBCode links while allowing `@domain` email mentions in notes; sensitive-secret detection rejects explicit SSNs and alarm/gate/keypad/lockbox codes (`400 SENSITIVE_DATA_REJECTED`); strict RFC 5321/5322 email syntax + expanded disposable domain blocking is enforced; `Sec-Fetch-Mode` (`no-cors`/`navigate`) and cross-site `Referer` fallbacks return `403`; `GET /api/calendar-availability` enforces per-IP rate limiting (`60/min`) and `15s` single-flight `doGet` cache deduplication (invalidated on mutations); `/api/finish-early` adds `<meta name="referrer" content="no-referrer">`, address-bar `?token=` scrubbing (`history.replaceState`), `2048`-byte token caps, and invalid-token probe throttling; `vercel.json` adds `X-Permitted-Cross-Domain-Policies: none`; `.vercelignore` excludes `public/`, `docs/`, `tests/`, and `.agents/`; and `scripts/preview.mjs` defaults to loopback `127.0.0.1` with framing disabled.
+- Security and intake changes are implemented and tested locally. **Pending live Vercel deploy and Apps Script `Manage deployments` update to `2026-12-v8` on the owner's Google account.**
 
 ## What changed and where
 
@@ -53,6 +54,7 @@ those documents authoritative rather than duplicating their full requirements.
 
 ## Verification record
 
+- Locally verified (`2026-12-08`) via `npm audit --omit=dev` (`0` vulnerabilities, `0` external runtime dependencies), `npm run build` (`16/16` unit & security tests passing + `24` approved public files built in `dist/`), and `npm run test:browser` (`4/4` headless Chrome CDP suites passing with zero CSP violations), covering Vercel lazy `req.body` getter safety, `+tag` & Gmail dot-alias canonical contact rate limiting, per-phone rate limiting, `NO_CHANGES_DETECTED` no-op update rejection, `customer.notes` HTML tag blocking, Unicode Bidi/zero-width spoofing rejection, bare-domain/`[dot]`/BBCode phishing link rejection, alarm/gate code & SSN rejection, `Sec-Fetch-Mode` & `Referer` origin checks, `/api/calendar-availability` rate limiting & `15s` webhook cache deduplication, `/api/finish-early` `no-referrer` meta + URL token scrubbing + invalid-probe throttling, `X-Permitted-Cross-Domain-Policies: none`, loopback preview defaults, and `.vercelignore` boundary exclusions.
 - Locally verified (`2026-12-03`) via `npm run build` (`15/15` tests + `24` approved public files built in `dist/` including compressed slow-motion hero MP4s and `media-src 'self'` CSP), `npm run test:browser` (all 4 Chrome CDP checks passing with zero CSP violations and `200`/`206` same-origin asset checks), and Chrome CDP live playback + error-fallback + screenshot inspection at `1440×1000`, `820×1024`, and `390×844`.
 - Locally verified (`2026-12-01`) via `node --check assets/js/*.js server/*.mjs api/*.mjs`, `npm audit --omit=dev` (`0` vulnerabilities, `0` external runtime dependencies), `npm run build`, and `CHROME_PATH=/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell npm run test:browser`, including `METHOD:PUBLISH` `.ics` generation, Commercial Walkthrough edit + notes update flow, `MAX_UPDATES_REACHED` (5-edit cap), `STALE_UPDATE_TOKEN` replay block, `specificAreasText` phishing/card/tag rejection, canonical Finish-Early link host-poisoning guard, `resolveClientIp` proxy header handling, and signed `webhookAuth` payload verification.
 - Documentation aligned (`2026-11-28`): Updated `AGENTS.md`, `README.md`, `SECURITY.md`, added root `DESIGN.md` and `LAUNCH.md`, and added top handoff pointers to historical `docs/SECURITY-BASELINE.md` and `docs/SECURITY-ROADMAP.md` (all kept outside `security/public-files.json` / `dist/`).
@@ -341,12 +343,23 @@ those documents authoritative rather than duplicating their full requirements.
      }
 
      function doPost(e) {
-       const data = JSON.parse(e.postData.contents);
-       if (!verifyWebhookAuth_(data)) {
+       let data = null;
+       try {
+         data = JSON.parse((e && e.postData && e.postData.contents) || '');
+       } catch (parseErr) {
          return ContentService
            .createTextOutput(JSON.stringify({
              ok: false,
-             scriptVersion: '2026-12-v7',
+             scriptVersion: '2026-12-v8',
+             error: 'Malformed JSON webhook payload.'
+           }))
+           .setMimeType(ContentService.MimeType.JSON);
+       }
+       if (!data || typeof data !== 'object' || !verifyWebhookAuth_(data)) {
+         return ContentService
+           .createTextOutput(JSON.stringify({
+             ok: false,
+             scriptVersion: '2026-12-v8',
              error: 'Unauthorized webhook request.'
            }))
            .setMimeType(ContentService.MimeType.JSON);

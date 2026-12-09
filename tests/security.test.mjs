@@ -81,6 +81,7 @@ test('security policy denies injection, framing, third-party connections, and fo
   assert.equal(headers['X-Content-Type-Options'], 'nosniff');
   assert.equal(headers['X-Frame-Options'], 'DENY');
   assert.equal(headers['Referrer-Policy'], 'no-referrer');
+  assert.equal(headers['X-Permitted-Cross-Domain-Policies'], 'none');
   assert.equal(headers['Access-Control-Allow-Origin'], undefined);
   assert.match(headers['Strict-Transport-Security'], /^max-age=31536000$/);
   assert.match(headers['Permissions-Policy'], /autoplay=\(self\).*camera=\(\).*geolocation=\(\).*microphone=\(\).*payment=\(\)/);
@@ -2461,6 +2462,365 @@ test('proactive booking-loop, stale-token replay, injection, host-poisoning, web
   } finally {
     delete process.env.EMAIL_WEBHOOK_URL;
     delete process.env.EMAIL_WEBHOOK_SECRET;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('anti-spam, anti-injection, Vercel body-getter safety, alias/phone rate-limit, and calendar DoS defenses hold', async () => {
+  const {
+    MAX_BODY_BYTES,
+    canonicalizeEmailForRateLimit,
+    isValidStrictEmailSyntax,
+    readBoundedBody
+  } = await import('../server/intake-service.mjs');
+
+  // 1. readBoundedBody safely streams raw bytes without triggering lazy req.body getters, handles pre-parsed objects, and fast-fails oversized Content-Length
+  let lazyGetterInvoked = false;
+  const unreadStreamReq = {
+    headers: { 'content-length': '24' },
+    readableEnded: false,
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from('{"hello":"world"}', 'utf8');
+    }
+  };
+  Object.defineProperty(unreadStreamReq, 'body', {
+    get() {
+      lazyGetterInvoked = true;
+      throw new Error('Lazy req.body getter must not run before raw stream');
+    }
+  });
+  assert.equal(await readBoundedBody(unreadStreamReq), '{"hello":"world"}');
+  assert.equal(lazyGetterInvoked, false);
+
+  const preParsedReq = { headers: {}, readableEnded: true };
+  Object.defineProperty(preParsedReq, 'body', {
+    get() {
+      return { ok: true, count: 2 };
+    }
+  });
+  assert.equal(await readBoundedBody(preParsedReq), '{"ok":true,"count":2}');
+
+  const oversizedHeaderReq = {
+    headers: { 'content-length': String(MAX_BODY_BYTES + 500) },
+    readableEnded: false,
+    async *[Symbol.asyncIterator]() {
+      throw new Error('Stream should not be read when Content-Length exceeds limit');
+    }
+  };
+  assert.ok(Buffer.byteLength(await readBoundedBody(oversizedHeaderReq), 'utf8') > MAX_BODY_BYTES);
+
+  // 2. Email syntax & anti-mail-bombing canonicalization (+tag and Gmail dot aliases)
+  assert.equal(canonicalizeEmailForRateLimit('J.o.h.n.Doe+promo1@googlemail.com'), 'johndoe@gmail.com');
+  assert.equal(canonicalizeEmailForRateLimit('victim+spam99@example.com'), 'victim@example.com');
+  assert.equal(isValidStrictEmailSyntax('valid.user+tag@example.com'), true);
+  assert.equal(isValidStrictEmailSyntax('double..dot@example.com'), false);
+  assert.equal(isValidStrictEmailSyntax('user@-badhost.com'), false);
+  assert.equal(isValidStrictEmailSyntax('user@host.123'), false);
+  assert.equal(isValidStrictEmailSyntax('user\u202E@example.com'), false);
+
+  // 3. Expanded SSRF webhook URL checks (single-label intranet & reserved TLDs)
+  assert.equal(isSafeWebhookUrl('https://intranet/webhook'), false);
+  assert.equal(isSafeWebhookUrl('https://calendar.internal/exec'), false);
+  assert.equal(isSafeWebhookUrl('https://hook.arpa/exec'), false);
+  assert.equal(isSafeWebhookUrl('https://hook.invalid/exec'), false);
+
+  let nowMs = Date.parse('2026-11-18T15:00:00Z');
+  const sentEmails = [];
+  const service = createIntakeService({
+    nowFn: () => new Date(nowMs),
+    rateLimitMax: 2,
+    finishEarlySecret: 'hardened-posture-test-secret-32-chars-ok',
+    mailTransport: async (emailPackage, record, referenceCode) => {
+      sentEmails.push({ emailPackage, record, referenceCode });
+      return { delivered: true, provider: 'test-double' };
+    }
+  });
+
+  const makePayload = (overrides = {}) => ({
+    customer: {
+      firstName: 'Claire',
+      lastName: 'Boucher',
+      phone: '(318) 555-0131',
+      email: 'claire@example.com',
+      notes: '',
+      ...(overrides.customer || {})
+    },
+    appointment: {
+      preferredDate: '2026-11-23',
+      preferredWindow: '08:00-11:00',
+      ...(overrides.appointment || {})
+    },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      specificAreasText: '',
+      specificHours: 1,
+      serviceDetails: '',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      extraLivingRooms: 0,
+      sqft: 1800,
+      additionalInfo: {
+        hasPets: 'no',
+        lastCleaned: '1-3 Months ago',
+        occupancy: 'Occupied, we live there',
+        condition: 'Average, normal use'
+      },
+      frequency: 'weekly',
+      addons: { fridge: 0, fridgeDouble: 0, oven: 0, pets: 0 },
+      ...(overrides.quote || {})
+    },
+    companyWebsite: ''
+  });
+
+  // 4. HTML tag injection in customer.notes (Google Calendar description sink) is rejected
+  const htmlInNotes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({ customer: { notes: 'Click <a href="tel:999">here</a>' } })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.0.1'
+  });
+  assert.equal(htmlInNotes.status, 400);
+  assert.equal(htmlInNotes.body.code, 'INVALID_NOTES');
+
+  // 5. Unicode Bidi override / zero-width spoofing rejected across fields
+  const bidiName = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({ customer: { firstName: 'Al\u202Eex' } })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.0.1'
+  });
+  assert.equal(bidiName.status, 400);
+  assert.equal(bidiName.body.code, 'INVALID_FIRST_NAME');
+
+  const zwspNotes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({ customer: { notes: 'Hidden\u200Btext' } })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.0.2'
+  });
+  assert.equal(zwspNotes.status, 400);
+  assert.equal(zwspNotes.body.code, 'INVALID_NOTES');
+
+  // 6. Bare spam domains, obfuscated [dot] domains, and BBCode links rejected, while @domain email in notes is permitted
+  for (const [idx, badNote] of [
+    'Boost rankings at cheap-seo-agency.xyz today',
+    'Claim bonus at casino-bonus [dot] com now',
+    'Visit [url=evil]promo[/url] for discount'
+  ].entries()) {
+    const res = await service.processEstimateRequest({
+      rawBody: JSON.stringify(makePayload({ customer: { notes: badNote } })),
+      headers: { 'content-type': 'application/json' },
+      clientIp: `10.9.1.${idx + 1}`
+    });
+    assert.equal(res.status, 400, badNote);
+    assert.equal(res.body.code, 'PHISHING_LINK_REJECTED', badNote);
+  }
+
+  // 7. Alarm/gate codes & SSNs in notes/serviceDetails rejected without echoing secret
+  for (const [idx, secretNote] of [
+    'Gate code is #4829',
+    'Alarm pin: 9182',
+    'My SSN: 123-45-6789'
+  ].entries()) {
+    const res = await service.processEstimateRequest({
+      rawBody: JSON.stringify(makePayload({ customer: { notes: secretNote } })),
+      headers: { 'content-type': 'application/json' },
+      clientIp: `10.9.2.${idx + 1}`
+    });
+    assert.equal(res.status, 400, secretNote);
+    assert.equal(res.body.code, 'SENSITIVE_DATA_REJECTED', secretNote);
+    assert.doesNotMatch(JSON.stringify(res.body), /4829|9182|123-45-6789/);
+  }
+
+  // 8. Expanded disposable domains rejected
+  const burner2 = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({ customer: { email: 'bot@burnermail.io' } })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.3.1'
+  });
+  assert.equal(burner2.status, 400);
+  assert.equal(burner2.body.code, 'UNVERIFIED_EMAIL_DOMAIN');
+
+  // 9. Cross-site Sec-Fetch-Mode (no-cors / navigate) and foreign Referer rejected with 403
+  const noCorsProbe = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload()),
+    headers: { 'content-type': 'application/json', 'sec-fetch-mode': 'no-cors' },
+    clientIp: '10.9.3.2'
+  });
+  assert.equal(noCorsProbe.status, 403);
+  assert.equal(noCorsProbe.body.code, 'CROSS_SITE_FORBIDDEN');
+
+  const badRefererProbe = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload()),
+    headers: {
+      'content-type': 'application/json',
+      host: 'www.smartsprosolutions.com',
+      referer: 'https://evil-csrf.example/attack.html'
+    },
+    clientIp: '10.9.3.2'
+  });
+  assert.equal(badRefererProbe.status, 403);
+  assert.equal(badRefererProbe.body.code, 'ORIGIN_MISMATCH');
+
+  // 10. Legitimate secondary email mention in notes succeeds, and no-op updateToken replay is rejected (400 NO_CHANGES_DETECTED)
+  const legitWithCcNote = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: {
+          email: 'owner.assistant@example.com',
+          phone: '(318) 555-0132',
+          notes: 'Please coordinate schedule with assistant@example.com if needed.'
+        }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.4.1'
+  });
+  assert.equal(legitWithCcNote.status, 200);
+  const emailCountBeforeNoOp = sentEmails.length;
+
+  const noOpEdit = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...makePayload({
+        customer: {
+          email: 'owner.assistant@example.com',
+          phone: '(318) 555-0132',
+          notes: 'Please coordinate schedule with assistant@example.com if needed.'
+        }
+      }),
+      updateToken: legitWithCcNote.body.updateToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.4.1'
+  });
+  assert.equal(noOpEdit.status, 400);
+  assert.equal(noOpEdit.body.code, 'NO_CHANGES_DETECTED');
+  assert.equal(sentEmails.length, emailCountBeforeNoOp);
+
+  // 11. +tag sub-addressing across rotating IPs hits canonical per-contact rate limit (rateLimitMax = 2 -> 3rd blocked with 429)
+  const tag1 = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: { email: 'target+1@example.com', phone: '(318) 555-0151' },
+        appointment: { preferredDate: '2026-11-24', preferredWindow: '08:00-11:00' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.5.1'
+  });
+  assert.equal(tag1.status, 200);
+
+  const tag2 = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: { email: 'target+2@example.com', phone: '(318) 555-0152' },
+        appointment: { preferredDate: '2026-11-24', preferredWindow: '11:00-14:00' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.5.2'
+  });
+  assert.equal(tag2.status, 200);
+
+  const tag3Blocked = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: { email: 'target+3@example.com', phone: '(318) 555-0153' },
+        appointment: { preferredDate: '2026-11-24', preferredWindow: '14:00-16:30' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.5.3'
+  });
+  assert.equal(tag3Blocked.status, 429);
+  assert.ok(Number(tag3Blocked.headers['Retry-After']) > 0);
+
+  // 12. Rotating emails & IPs while reusing the same phone number hits per-phone rate limit (rateLimitMax = 2 -> 3rd blocked with 429)
+  const ph1 = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: { email: 'rot1@example.com', phone: '(318) 555-0169' },
+        appointment: { preferredDate: '2026-11-25', preferredWindow: '08:00-11:00' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.6.1'
+  });
+  assert.equal(ph1.status, 200);
+
+  const ph2 = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: { email: 'rot2@example.com', phone: '1-318-555-0169' },
+        appointment: { preferredDate: '2026-11-25', preferredWindow: '11:00-14:00' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.6.2'
+  });
+  assert.equal(ph2.status, 200);
+
+  const ph3Blocked = await service.processEstimateRequest({
+    rawBody: JSON.stringify(
+      makePayload({
+        customer: { email: 'rot3@example.com', phone: '318.555.0169' },
+        appointment: { preferredDate: '2026-11-25', preferredWindow: '14:00-16:30' }
+      })
+    ),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.9.6.3'
+  });
+  assert.equal(ph3Blocked.status, 429);
+  assert.ok(Number(ph3Blocked.headers['Retry-After']) > 0);
+
+  // 13. /api/finish-early page includes no-referrer meta, rejects oversized tokens, and throttles invalid token floods
+  const oversizedPage = service.renderFinishEarlyPage('A'.repeat(3000), { clientIp: '10.9.7.1' });
+  assert.equal(oversizedPage.status, 400);
+  assert.match(oversizedPage.html, /<meta name="referrer" content="no-referrer">/);
+
+  let throttledPage = null;
+  for (let i = 0; i < 20; i++) {
+    throttledPage = service.renderFinishEarlyPage('bad.token', { clientIp: '10.9.7.2' });
+  }
+  assert.equal(throttledPage.status, 429);
+  assert.ok(Number(throttledPage.headers['Retry-After']) > 0);
+
+  // 14. Calendar availability rate limit & 15s Apps Script doGet sync cache deduplication
+  assert.equal(service.checkCalendarAvailabilityRateLimit('10.9.8.1', 2).allowed, true);
+  assert.equal(service.checkCalendarAvailabilityRateLimit('10.9.8.1', 2).allowed, true);
+  const availBlocked = service.checkCalendarAvailabilityRateLimit('10.9.8.1', 2);
+  assert.equal(availBlocked.allowed, false);
+  assert.ok(availBlocked.retryAfterSeconds > 0);
+
+  const origFetch = globalThis.fetch;
+  let gcalGetHits = 0;
+  process.env.EMAIL_WEBHOOK_URL = 'https://script.google.com/macros/s/test-cache-dedup/exec';
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).startsWith('https://script.google.com/') && (init.method || 'GET').toUpperCase() === 'GET') {
+      gcalGetHits += 1;
+      return new Response(JSON.stringify({ ok: true, busyIntervals: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return origFetch(url, init);
+  };
+  try {
+    const cachedSyncService = createIntakeService({
+      nowFn: () => new Date(nowMs)
+    });
+    await Promise.all([
+      cachedSyncService.getCalendarAvailabilityAsync(),
+      cachedSyncService.getCalendarAvailabilityAsync(),
+      cachedSyncService.getCalendarAvailabilityAsync()
+    ]);
+    assert.equal(gcalGetHits, 1);
+    nowMs += 16 * 1000; // Advance past 15s cache TTL
+    await cachedSyncService.getCalendarAvailabilityAsync();
+    assert.equal(gcalGetHits, 2);
+  } finally {
+    delete process.env.EMAIL_WEBHOOK_URL;
     globalThis.fetch = origFetch;
   }
 });

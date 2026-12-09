@@ -23,8 +23,77 @@ export const FULL_DAY_MINUTES = BUSINESS_CLOSE_MINUTES - BUSINESS_OPEN_MINUTES; 
 export const OVERNIGHT_OPEN_MINUTES = 18 * 60; // 6:00 PM
 export const OVERNIGHT_CLOSE_MINUTES = 27 * 60; // 3:00 AM (+1 day)
 export const MAX_UPDATES_PER_BOOKING = 5;
+export const CALENDAR_AVAILABILITY_RATE_LIMIT_MAX = 60;
+export const CALENDAR_AVAILABILITY_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const CALENDAR_SYNC_CACHE_TTL_MS = 15 * 1000;
+const MAX_REMOTE_BUSY_INTERVALS = 500;
 const MAX_TRACKED_BUCKETS = 500;
 const IDEMPOTENCY_TTL_MS = 30 * 60 * 1000;
+const MAX_SIGNED_TOKEN_LENGTH = 2048;
+
+/**
+ * Reads the raw HTTP request body up to maxBytes + 1 bytes without invoking
+ * framework lazy req.body getters when the stream is still unread.
+ */
+export async function readBoundedBody(req, maxBytes = MAX_BODY_BYTES) {
+  const declaredLen = Number(req?.headers?.['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    return 'X'.repeat(maxBytes + 2);
+  }
+
+  const bodyDesc = req && typeof req === 'object' ? Object.getOwnPropertyDescriptor(req, 'body') : undefined;
+  const hasOwnValueBody = Boolean(bodyDesc && Object.prototype.hasOwnProperty.call(bodyDesc, 'value') && bodyDesc.value !== undefined);
+
+  if (hasOwnValueBody) {
+    const val = bodyDesc.value;
+    if (typeof val === 'string') {
+      return Buffer.byteLength(val, 'utf8') > maxBytes ? 'X'.repeat(maxBytes + 2) : val;
+    }
+    if (Buffer.isBuffer(val)) {
+      return val.length > maxBytes ? 'X'.repeat(maxBytes + 2) : val.toString('utf8');
+    }
+    if (val && typeof val === 'object') {
+      const serialized = JSON.stringify(val);
+      return Buffer.byteLength(serialized, 'utf8') > maxBytes ? 'X'.repeat(maxBytes + 2) : serialized;
+    }
+  }
+
+  if (req && typeof req[Symbol.asyncIterator] === 'function' && !req.readableEnded) {
+    const chunks = [];
+    let totalBytes = 0;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes + 1024) {
+        return 'X'.repeat(maxBytes + 2);
+      }
+      chunks.push(buf);
+    }
+    if (totalBytes > 0 || !bodyDesc) {
+      return Buffer.concat(chunks).toString('utf8');
+    }
+  }
+
+  if (bodyDesc && typeof bodyDesc.get === 'function') {
+    try {
+      const parsedBody = req.body;
+      if (typeof parsedBody === 'string') {
+        return Buffer.byteLength(parsedBody, 'utf8') > maxBytes ? 'X'.repeat(maxBytes + 2) : parsedBody;
+      }
+      if (Buffer.isBuffer(parsedBody)) {
+        return parsedBody.length > maxBytes ? 'X'.repeat(maxBytes + 2) : parsedBody.toString('utf8');
+      }
+      if (parsedBody && typeof parsedBody === 'object') {
+        const serialized = JSON.stringify(parsedBody);
+        return Buffer.byteLength(serialized, 'utf8') > maxBytes ? 'X'.repeat(maxBytes + 2) : serialized;
+      }
+    } catch {
+      return '{malformed';
+    }
+  }
+
+  return '';
+}
 
 const EPHEMERAL_FINISH_EARLY_SECRET = randomBytes(32).toString('hex');
 
@@ -282,8 +351,12 @@ function hasOnlyAllowedKeys(obj, allowedSet) {
   return keys.every((k) => allowedSet.has(k));
 }
 
+// Unicode Bidirectional override and zero-width format characters used in text/domain spoofing
+const UNICODE_SPOOFING_OR_BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
+
 function containsControlChars(str, allowNewlines = false) {
   if (typeof str !== 'string') return true;
+  if (UNICODE_SPOOFING_OR_BIDI_RE.test(str)) return true;
   if (allowNewlines) {
     return /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(str);
   }
@@ -291,29 +364,54 @@ function containsControlChars(str, allowNewlines = false) {
 }
 
 function looksLikePaymentCard(str) {
-  if (typeof str !== 'string') return false;
-  // Detect 13-19 digit sequences separated by spaces or hyphens
-  return /\b(?:\d[ -]*?){13,19}\b/.test(str);
+  if (typeof str !== 'string' || !str) return false;
+  // 1. Detect 13-19 digit payment card sequences separated by spaces or hyphens
+  if (/\b(?:\d[ -]*?){13,19}\b/.test(str)) return true;
+  // 2. Detect explicit US SSN disclosures (e.g., "SSN: 123-45-6789")
+  if (/\bssn\s*[:#=-]?\s*\d{3}[ -]?\d{2}[ -]?\d{4}\b/i.test(str)) return true;
+  // 3. Detect explicit alarm/gate/keypad/lockbox secret codes per AGENTS.md sensitive-secret boundary
+  if (
+    /\b(?:alarm|security|keypad|lockbox|gate|door)\s*(?:code|pin|passcode|password)\s*(?:is\b|[:#=-])?\s*#?[0-9A-Za-z*#]{3,12}\b/i.test(
+      str
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
- * Detects URLs, hyperlinks, or common phishing/spam domains in customer name or notes fields.
+ * Detects URLs, hyperlinks, BBCode links, obfuscated [dot] domains, or spam domains in customer text fields.
+ * Allows bare @domain email mentions in notes while blocking standalone web domains and URLs.
  */
 function containsPhishingOrUrlLinks(str) {
   if (typeof str !== 'string' || !str) return false;
   return (
-    /\b(?:https?:\/\/|www\.|mailto:|javascript:|vbscript:|data:|bit\.ly\/|tinyurl\.com\/|t\.me\/|wa\.me\/)/i.test(
+    /\b(?:https?:\/\/|ftp:\/\/|file:\/\/|www\.|mailto:|javascript:|vbscript:|data:|bit\.ly\/|tinyurl\.com\/|cutt\.ly\/|rb\.gy\/|is\.gd\/|discord\.gg\/|t\.me\/|wa\.me\/)/i.test(
       str
-    ) || /\b[a-z0-9-]+\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz)\/\S*/i.test(str)
+    ) ||
+    /\[(?:url|link)(?:=|\])/i.test(str) ||
+    /\b[a-z0-9-]{2,}\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*(?:com|net|org|io|co|biz|info|xyz|top|click|link|shop|online|site|ru|cn)\b/i.test(
+      str
+    ) ||
+    /(?<![@\w.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz|shop|online|site|icu|vip|loan|bet|casino)(?:\/|\b)(?![@\w-])/i.test(
+      str
+    )
   );
 }
 
 const DISPOSABLE_OR_FAKE_EMAIL_DOMAINS = new Set([
   'mailinator.com',
   'guerrillamail.com',
+  'guerrillamailblock.com',
+  'grr.la',
+  'pokemail.net',
+  'spam4.me',
   '10minutemail.com',
   'tempmail.com',
   'temp-mail.org',
+  'tempail.com',
+  'tempr.email',
   'yopmail.com',
   'trashmail.com',
   'sharklasers.com',
@@ -322,8 +420,20 @@ const DISPOSABLE_OR_FAKE_EMAIL_DOMAINS = new Set([
   'throwawaymail.com',
   'maildrop.cc',
   'dispostable.com',
+  'discard.email',
   'mailnesia.com',
+  'mailsac.com',
+  'mailcatch.com',
+  'mailpoof.com',
   'mohmal.com',
+  'mytemp.email',
+  'burnermail.io',
+  'emailondeck.com',
+  'mintemail.com',
+  'inboxkitten.com',
+  'harakirimail.com',
+  '33mail.com',
+  'dropmail.me',
   'fake.com',
   'test.com',
   'testing.com',
@@ -332,8 +442,71 @@ const DISPOSABLE_OR_FAKE_EMAIL_DOMAINS = new Set([
   'invalid.com',
   'none.com',
   'noemail.com',
-  'noreply.com'
+  'noreply.com',
+  'example.org',
+  'example.net'
 ]);
+
+/**
+ * Validates strict RFC 5321/5322 email syntax (local part <= 64 chars, no consecutive dots,
+ * valid DNS hostname labels, alphabetic TLD >= 2 chars).
+ */
+export function isValidStrictEmailSyntax(email) {
+  if (typeof email !== 'string' || email.length < 5 || email.length > 254) return false;
+  if (containsControlChars(email, false) || /\s/.test(email)) return false;
+  const atIdx = email.indexOf('@');
+  if (atIdx <= 0 || atIdx !== email.lastIndexOf('@')) return false;
+  const local = email.slice(0, atIdx);
+  const domain = email.slice(atIdx + 1).toLowerCase();
+  if (
+    !local ||
+    local.length > 64 ||
+    local.startsWith('.') ||
+    local.endsWith('.') ||
+    local.includes('..') ||
+    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)
+  ) {
+    return false;
+  }
+  if (!domain || domain.length > 253 || domain.includes('..')) return false;
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (
+      !label ||
+      label.length > 63 ||
+      label.startsWith('-') ||
+      label.endsWith('-') ||
+      !/^[a-z0-9-]+$/.test(label)
+    ) {
+      return false;
+    }
+  }
+  const tld = labels[labels.length - 1];
+  return /^[a-z]{2,24}$/.test(tld);
+}
+
+/**
+ * Normalizes an email address solely for anti-spam rate-limit bucketing so
+ * +tag sub-addressing (user+1@..., user+2@...) and Gmail dot aliases cannot bypass
+ * per-contact rate limits or mail-bomb a single inbox.
+ */
+export function canonicalizeEmailForRateLimit(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean;
+  let local = clean.slice(0, atIdx);
+  let domain = clean.slice(atIdx + 1);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  const plusIdx = local.indexOf('+');
+  if (plusIdx > 0) {
+    local = local.slice(0, plusIdx);
+  }
+  if (domain === 'gmail.com') {
+    local = local.replace(/\./g, '');
+  }
+  return `${local}@${domain}`;
+}
 
 const COMMON_TYPO_EMAIL_DOMAINS = new Set([
   'gmial.com',
@@ -611,7 +784,7 @@ function signTokenPayload(payload, secret = getFinishEarlySecret()) {
 }
 
 function verifySignedTokenPayload(token, secret = getFinishEarlySecret(), nowMs = Date.now()) {
-  if (typeof token !== 'string' || !token.includes('.')) {
+  if (typeof token !== 'string' || token.length > MAX_SIGNED_TOKEN_LENGTH || !token.includes('.')) {
     return { ok: false, code: 'INVALID_TOKEN', message: 'Token link is invalid or incomplete.' };
   }
   const parts = token.trim().split('.');
@@ -637,6 +810,7 @@ function verifySignedTokenPayload(token, secret = getFinishEarlySecret(), nowMs 
     !parsed ||
     parsed.v !== 1 ||
     typeof parsed.ref !== 'string' ||
+    !/^SPS-[A-Z0-9]{6,20}$/.test(parsed.ref) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(parsed.date || '') ||
     !Number.isInteger(parsed.startMin) ||
     !Number.isInteger(parsed.endMin) ||
@@ -1098,14 +1272,7 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
     };
   }
 
-  if (
-    !rawEmail ||
-    rawEmail.length < 5 ||
-    rawEmail.length > 254 ||
-    containsControlChars(rawEmail, false) ||
-    /\s/.test(rawEmail) ||
-    !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(rawEmail)
-  ) {
+  if (!isValidStrictEmailSyntax(rawEmail)) {
     return { ok: false, status: 400, code: 'INVALID_EMAIL', error: 'Please enter a valid Email Address.' };
   }
 
@@ -1126,9 +1293,10 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
   if (
     rawNotes === null ||
     rawNotes.length > 1000 ||
-    containsControlChars(rawNotes, true)
+    containsControlChars(rawNotes, true) ||
+    /[<>]/.test(rawNotes)
   ) {
-    return { ok: false, status: 400, code: 'INVALID_NOTES', error: 'Additional notes must be plain text under 1,000 characters.' };
+    return { ok: false, status: 400, code: 'INVALID_NOTES', error: 'Additional notes must be plain text under 1,000 characters (HTML tags are not permitted).' };
   }
 
   if (
@@ -1145,7 +1313,12 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
   }
 
   if (looksLikePaymentCard(rawNotes) || looksLikePaymentCard(rawFirst) || looksLikePaymentCard(rawLast)) {
-    return { ok: false, status: 400, code: 'SENSITIVE_DATA_REJECTED', error: 'Please do not include credit card or payment card numbers in your request.' };
+    return {
+      ok: false,
+      status: 400,
+      code: 'SENSITIVE_DATA_REJECTED',
+      error: 'For your security, please do not include payment card numbers, SSNs, or alarm/gate codes in online forms.'
+    };
   }
 
   // 2. Validate quote / property headers early so overnight vs daytime window rules enforce strict boundaries
@@ -1478,6 +1651,7 @@ export function validateEstimateRequest(payload, { now = new Date() } = {}) {
         lastName: rawLast,
         fullName: `${rawFirst} ${rawLast}`,
         phone: nanpCheck.formatted,
+        phoneDigits: nanpCheck.digits,
         email: rawEmail,
         notes: rawNotes
       },
@@ -1519,6 +1693,10 @@ function escapeIcsText(str) {
     .replace(/;/g, '\\;')
     .replace(/,/g, '\\,')
     .replace(/\r?\n/g, '\\n');
+}
+
+function sanitizeMailHeaderValue(str) {
+  return String(str || '').replace(/[\r\n\x00-\x1F\x7F]+/g, ' ').trim();
 }
 
 function escapeHtml(str) {
@@ -1614,6 +1792,8 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
 
   const recurrence = appointment.recurrence || getRecurrenceForFrequency(quote.frequency);
 
+  const safeRef = String(referenceCode || '').replace(/[^A-Za-z0-9-]/g, '');
+
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -1621,7 +1801,7 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
-    `UID:${referenceCode}@smartsprosolutions.com`,
+    `UID:${safeRef}@smartsprosolutions.com`,
     `SEQUENCE:${Math.max(0, updateCount)}`,
     `DTSTAMP:${nowStamp}`,
     `DTSTART;TZID=${BUSINESS_TIMEZONE}:${startStr}`,
@@ -2395,25 +2575,31 @@ export function buildAutomatedEmailContent(
 
   const icsContent = buildCalendarIcs(validatedRecord, referenceCode, ownerEmail);
 
+  const safeOwnerEmail = sanitizeMailHeaderValue(ownerEmail);
+  const safeCustomerEmail = sanitizeMailHeaderValue(customer.email);
+  const safeSubject = sanitizeMailHeaderValue(subject);
+  const safeCustomerSubject = sanitizeMailHeaderValue(customerSubject);
+  const safeRefForFilename = String(referenceCode || '').replace(/[^A-Za-z0-9-]/g, '');
+
   const mailtoUrl =
-    `mailto:${encodeURIComponent(ownerEmail)}` +
-    `?subject=${encodeURIComponent(subject)}` +
+    `mailto:${encodeURIComponent(safeOwnerEmail)}` +
+    `?subject=${encodeURIComponent(safeSubject)}` +
     `&body=${encodeURIComponent(customerSafeMailtoBody)}`;
 
   return {
-    to: ownerEmail,
-    replyTo: customer.email,
-    subject,
+    to: safeOwnerEmail,
+    replyTo: safeCustomerEmail,
+    subject: safeSubject,
     textBody,
     htmlBody,
-    icsFilename: `smartspro-booking-${referenceCode}.ics`,
+    icsFilename: `smartspro-booking-${safeRefForFilename}.ics`,
     icsContent,
     mailtoUrl,
     finishEarlyUrl,
     customerConfirmation: {
-      to: customer.email,
-      replyTo: ownerEmail,
-      subject: customerSubject,
+      to: safeCustomerEmail,
+      replyTo: safeOwnerEmail,
+      subject: safeCustomerSubject,
       textBody: customerTextBody,
       htmlBody: customerHtmlBody
     }
@@ -2442,6 +2628,11 @@ export function isSafeWebhookUrl(urlString) {
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
+    host.endsWith('.arpa') ||
+    host.endsWith('.invalid') ||
+    host.endsWith('.test') ||
+    host.endsWith('.example') ||
+    !host.includes('.') ||
     host === '0.0.0.0' ||
     host === '::1' ||
     host === '::'
@@ -2531,8 +2722,9 @@ async function defaultMailTransport(emailPackage, validatedRecord, referenceCode
         Authorization: `Bearer ${resendApiKey}`,
         'Content-Type': 'application/json'
       },
+      signal: AbortSignal.timeout(12000),
       body: JSON.stringify({
-        from: resendFrom,
+        from: sanitizeMailHeaderValue(resendFrom),
         to: [emailPackage.to],
         reply_to: emailPackage.replyTo,
         subject: emailPackage.subject,
@@ -2557,8 +2749,9 @@ async function defaultMailTransport(emailPackage, validatedRecord, referenceCode
             Authorization: `Bearer ${resendApiKey}`,
             'Content-Type': 'application/json'
           },
+          signal: AbortSignal.timeout(12000),
           body: JSON.stringify({
-            from: resendFrom,
+            from: sanitizeMailHeaderValue(resendFrom),
             to: [emailPackage.customerConfirmation.to],
             reply_to: emailPackage.customerConfirmation.replyTo,
             subject: emailPackage.customerConfirmation.subject,
@@ -2639,6 +2832,7 @@ async function defaultMailTransport(emailPackage, validatedRecord, referenceCode
     const response = await fetch(webhookUrl, {
       method: 'POST',
       headers,
+      signal: AbortSignal.timeout(12000),
       body: bodyString
     });
     await assertWebhookJsonSuccess(response, 'Email webhook', {
@@ -2690,6 +2884,7 @@ async function defaultCalendarActionTransport(payload) {
   const response = await fetch(webhookUrl, {
     method: 'POST',
     headers,
+    signal: AbortSignal.timeout(12000),
     body: bodyString
   });
   await assertWebhookJsonSuccess(response, 'Calendar webhook');
@@ -2711,6 +2906,8 @@ export function createIntakeService({
   const localBookings = new Map(); // referenceCode -> { referenceCode, date, slotId, startMinutes, endMinutes, serviceLabel, customerEmailHash, syncedRemotely }
   let remoteBusyIntervals = []; // [{ date, startMinutes, endMinutes, serviceLabel }]
   let remoteSyncActive = false;
+  let lastRemoteSyncAtMs = 0;
+  let remoteSyncInFlight = null;
   const rateLimits = new Map(); // key -> { count, resetAt }
   const idempotencyStore = new Map(); // key -> { payloadHash, status, body }
 
@@ -2825,102 +3022,118 @@ export function createIntakeService({
    * so stateless Vercel serverless invocations reflect manual calendar edits and Finish-Early updates
    * with zero customer PII exposed.
    */
-  async function syncCalendarFromWebhook() {
+  async function syncCalendarFromWebhook({ force = false } = {}) {
     if (mailTransport) return; // Skip external network calls during isolated unit tests
     const webhookUrl = process.env.EMAIL_WEBHOOK_URL;
     if (!webhookUrl || !isSafeWebhookUrl(webhookUrl)) return;
 
-    try {
-      const targetUrl = new URL(webhookUrl.trim());
-      targetUrl.searchParams.set('action', 'availability');
-      const res = await fetch(targetUrl.toString(), {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(3500)
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!data || typeof data !== 'object') return;
+    const nowMs = nowFn().getTime();
+    if (!force && remoteSyncActive && lastRemoteSyncAtMs > 0 && nowMs - lastRemoteSyncAtMs < CALENDAR_SYNC_CACHE_TTL_MS) {
+      return;
+    }
+    if (remoteSyncInFlight) {
+      await remoteSyncInFlight;
+      return;
+    }
 
-      const nextIntervals = [];
-      const windowLookup = new Map([...ARRIVAL_WINDOWS, ...OVERNIGHT_ARRIVAL_WINDOWS].map((w) => [w.id, w]));
+    remoteSyncInFlight = (async () => {
+      try {
+        const targetUrl = new URL(webhookUrl.trim());
+        targetUrl.searchParams.set('action', 'availability');
+        const res = await fetch(targetUrl.toString(), {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(3500)
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data || typeof data !== 'object') return;
 
-      if (Array.isArray(data.busyIntervals)) {
-        for (const item of data.busyIntervals) {
-          if (!item || typeof item !== 'object') continue;
-          let date = typeof item.date === 'string' ? item.date.trim() : '';
-          let startMin = Number.isFinite(Number(item.startMinutes)) ? Number(item.startMinutes) : null;
-          let endMin = Number.isFinite(Number(item.endMinutes)) ? Number(item.endMinutes) : null;
+        const nextIntervals = [];
+        const windowLookup = new Map([...ARRIVAL_WINDOWS, ...OVERNIGHT_ARRIVAL_WINDOWS].map((w) => [w.id, w]));
 
-          if ((!date || startMin === null || endMin === null) && item.startIso && item.endIso) {
-            const parsedStart = parseIsoToChicagoDateAndMinutes(item.startIso);
-            const parsedEnd = parseIsoToChicagoDateAndMinutes(item.endIso);
-            if (parsedStart && parsedEnd) {
-              if (parsedStart.date === parsedEnd.date) {
-                date = parsedStart.date;
-                startMin = parsedStart.minutes;
-                endMin = parsedEnd.minutes;
-              } else if (
-                parsedEnd.date === addDaysToIsoDate(parsedStart.date, 1) &&
-                parsedEnd.minutes <= 6 * 60
-              ) {
-                date = parsedStart.date;
-                startMin = parsedStart.minutes;
-                endMin = parsedEnd.minutes + 1440;
+        if (Array.isArray(data.busyIntervals)) {
+          for (const item of data.busyIntervals.slice(0, MAX_REMOTE_BUSY_INTERVALS)) {
+            if (!item || typeof item !== 'object') continue;
+            let date = typeof item.date === 'string' ? item.date.trim() : '';
+            let startMin = Number.isFinite(Number(item.startMinutes)) ? Number(item.startMinutes) : null;
+            let endMin = Number.isFinite(Number(item.endMinutes)) ? Number(item.endMinutes) : null;
+
+            if ((!date || startMin === null || endMin === null) && item.startIso && item.endIso) {
+              const parsedStart = parseIsoToChicagoDateAndMinutes(item.startIso);
+              const parsedEnd = parseIsoToChicagoDateAndMinutes(item.endIso);
+              if (parsedStart && parsedEnd) {
+                if (parsedStart.date === parsedEnd.date) {
+                  date = parsedStart.date;
+                  startMin = parsedStart.minutes;
+                  endMin = parsedEnd.minutes;
+                } else if (
+                  parsedEnd.date === addDaysToIsoDate(parsedStart.date, 1) &&
+                  parsedEnd.minutes <= 6 * 60
+                ) {
+                  date = parsedStart.date;
+                  startMin = parsedStart.minutes;
+                  endMin = parsedEnd.minutes + 1440;
+                }
+              }
+            }
+
+            if (
+              /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+              startMin !== null &&
+              endMin !== null &&
+              endMin > startMin
+            ) {
+              const overlapsDaytime = endMin > BUSINESS_OPEN_MINUTES && startMin < BUSINESS_CLOSE_MINUTES;
+              const overlapsOvernight = endMin > OVERNIGHT_OPEN_MINUTES && startMin < OVERNIGHT_CLOSE_MINUTES;
+              if (overlapsDaytime || overlapsOvernight) {
+                nextIntervals.push({
+                  date,
+                  startMinutes: Math.max(BUSINESS_OPEN_MINUTES, Math.round(startMin)),
+                  endMinutes: Math.min(OVERNIGHT_CLOSE_MINUTES, Math.round(endMin)),
+                  serviceLabel:
+                    !overlapsDaytime && overlapsOvernight
+                      ? 'Booked · Overnight Business Shift'
+                      : 'Booked · Cleaning Appointment'
+                });
               }
             }
           }
+        }
 
-          if (
-            /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-            startMin !== null &&
-            endMin !== null &&
-            endMin > startMin
-          ) {
-            const overlapsDaytime = endMin > BUSINESS_OPEN_MINUTES && startMin < BUSINESS_CLOSE_MINUTES;
-            const overlapsOvernight = endMin > OVERNIGHT_OPEN_MINUTES && startMin < OVERNIGHT_CLOSE_MINUTES;
-            if (overlapsDaytime || overlapsOvernight) {
-              nextIntervals.push({
-                date,
-                startMinutes: Math.max(BUSINESS_OPEN_MINUTES, Math.round(startMin)),
-                endMinutes: Math.min(OVERNIGHT_CLOSE_MINUTES, Math.round(endMin)),
-                serviceLabel:
-                  !overlapsDaytime && overlapsOvernight
-                    ? 'Booked · Overnight Business Shift'
-                    : 'Booked · Cleaning Appointment'
-              });
+        if (Array.isArray(data.bookedSlots)) {
+          for (const item of data.bookedSlots.slice(0, MAX_REMOTE_BUSY_INTERVALS)) {
+            if (!item || typeof item !== 'object') continue;
+            const date = typeof item.date === 'string' ? item.date.trim() : '';
+            const slotId = typeof item.slotId === 'string' ? item.slotId.trim() : '';
+            const win = windowLookup.get(slotId);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(date) && win) {
+              const alreadyCovered = nextIntervals.some(
+                (ev) => ev.date === date && intervalsOverlap(win.startMinutes, win.endMinutes, ev.startMinutes, ev.endMinutes)
+              );
+              if (!alreadyCovered) {
+                nextIntervals.push({
+                  date,
+                  startMinutes: win.startMinutes,
+                  endMinutes: win.endMinutes,
+                  serviceLabel: win.isOvernight ? 'Booked · Overnight Business Shift' : 'Booked · Cleaning Appointment'
+                });
+              }
             }
           }
         }
-      }
 
-      if (Array.isArray(data.bookedSlots)) {
-        for (const item of data.bookedSlots) {
-          if (!item || typeof item !== 'object') continue;
-          const date = typeof item.date === 'string' ? item.date.trim() : '';
-          const slotId = typeof item.slotId === 'string' ? item.slotId.trim() : '';
-          const win = windowLookup.get(slotId);
-          if (/^\d{4}-\d{2}-\d{2}$/.test(date) && win) {
-            const alreadyCovered = nextIntervals.some(
-              (ev) => ev.date === date && intervalsOverlap(win.startMinutes, win.endMinutes, ev.startMinutes, ev.endMinutes)
-            );
-            if (!alreadyCovered) {
-              nextIntervals.push({
-                date,
-                startMinutes: win.startMinutes,
-                endMinutes: win.endMinutes,
-                serviceLabel: win.isOvernight ? 'Booked · Overnight Business Shift' : 'Booked · Cleaning Appointment'
-              });
-            }
-          }
-        }
+        remoteBusyIntervals = nextIntervals;
+        remoteSyncActive = true;
+        lastRemoteSyncAtMs = nowFn().getTime();
+      } catch {
+        // Fail-open to local schedule state if webhook does not implement doGet yet or times out
+      } finally {
+        remoteSyncInFlight = null;
       }
+    })();
 
-      remoteBusyIntervals = nextIntervals;
-      remoteSyncActive = true;
-    } catch {
-      // Fail-open to local schedule state if webhook does not implement doGet yet or times out
-    }
+    await remoteSyncInFlight;
   }
 
   function getCalendarAvailability() {
@@ -3096,11 +3309,11 @@ export function createIntakeService({
     }
   }
 
-  function checkRateLimit(bucketKey, nowMs, maxLimit = rateLimitMax) {
+  function checkRateLimit(bucketKey, nowMs, maxLimit = rateLimitMax, windowMs = rateLimitWindowMs) {
     pruneExpiredState(nowMs);
     const existing = rateLimits.get(bucketKey);
     if (!existing || nowMs >= existing.resetAt) {
-      rateLimits.set(bucketKey, { count: 1, resetAt: nowMs + rateLimitWindowMs });
+      rateLimits.set(bucketKey, { count: 1, resetAt: nowMs + windowMs });
       return { allowed: true, retryAfterSeconds: 0 };
     }
     if (existing.count >= maxLimit) {
@@ -3109,6 +3322,73 @@ export function createIntakeService({
     }
     existing.count += 1;
     return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  function validateSameOriginHeaders(headers = {}) {
+    const secFetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
+    if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CROSS_SITE_FORBIDDEN',
+        message: 'Cross-site requests are not permitted.'
+      };
+    }
+
+    const secFetchMode = String(headers['sec-fetch-mode'] || '').toLowerCase();
+    if (secFetchMode && (secFetchMode === 'no-cors' || secFetchMode === 'navigate')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CROSS_SITE_FORBIDDEN',
+        message: 'Non-CORS navigation or opaque requests are not permitted on JSON endpoints.'
+      };
+    }
+
+    const origin = headers.origin;
+    const referer = headers.referer;
+    const host = headers.host;
+    if (origin && host) {
+      try {
+        const originUrl = new URL(origin);
+        if (originUrl.host.toLowerCase() !== String(host).toLowerCase()) {
+          return {
+            ok: false,
+            status: 403,
+            code: 'ORIGIN_MISMATCH',
+            message: 'Request origin is not authorized.'
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          status: 403,
+          code: 'INVALID_ORIGIN',
+          message: 'Invalid Origin header.'
+        };
+      }
+    } else if (!origin && referer && host) {
+      try {
+        const refererUrl = new URL(referer);
+        if (refererUrl.host.toLowerCase() !== String(host).toLowerCase()) {
+          return {
+            ok: false,
+            status: 403,
+            code: 'ORIGIN_MISMATCH',
+            message: 'Request referer origin is not authorized.'
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          status: 403,
+          code: 'INVALID_ORIGIN',
+          message: 'Invalid Referer header.'
+        };
+      }
+    }
+
+    return { ok: true };
   }
 
   function resolveEffectiveSecret() {
@@ -3138,35 +3418,14 @@ export function createIntakeService({
     const now = nowFn();
     const nowMs = now.getTime();
 
-    // 1. Browser Origin / Fetch Metadata boundary check
-    const secFetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
-    if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    // 1. Browser Origin / Fetch Metadata / Referer boundary check
+    const originCheck = validateSameOriginHeaders(headers);
+    if (!originCheck.ok) {
       return {
-        status: 403,
+        status: originCheck.status,
         headers: { 'Cache-Control': 'no-store' },
-        body: { success: false, code: 'CROSS_SITE_FORBIDDEN', message: 'Cross-site requests are not permitted.' }
+        body: { success: false, code: originCheck.code, message: originCheck.message }
       };
-    }
-
-    const origin = headers.origin;
-    const host = headers.host;
-    if (origin && host) {
-      try {
-        const originUrl = new URL(origin);
-        if (originUrl.host.toLowerCase() !== String(host).toLowerCase()) {
-          return {
-            status: 403,
-            headers: { 'Cache-Control': 'no-store' },
-            body: { success: false, code: 'ORIGIN_MISMATCH', message: 'Request origin is not authorized.' }
-          };
-        }
-      } catch {
-        return {
-          status: 403,
-          headers: { 'Cache-Control': 'no-store' },
-          body: { success: false, code: 'INVALID_ORIGIN', message: 'Invalid Origin header.' }
-        };
-      }
     }
 
     // 2. Content-Type check
@@ -3454,6 +3713,23 @@ export function createIntakeService({
         };
       }
 
+      // Reject no-op update spam when nothing changed compared to the signed snapshot
+      if (
+        verifiedUpdate.snap &&
+        typeof verifiedUpdate.snap === 'object' &&
+        computeBookingChangeItems(verifiedUpdate.snap, record).length === 0
+      ) {
+        return {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'NO_CHANGES_DETECTED',
+            message: 'No changes were detected on this appointment. Add an item or update your notes before submitting.'
+          }
+        };
+      }
+
       const nextUpdateCount = Number.isInteger(verifiedUpdate.updateCount)
         ? verifiedUpdate.updateCount + 1
         : 1;
@@ -3468,9 +3744,10 @@ export function createIntakeService({
       record.previousFrequency = verifiedUpdate.snap?.freq || '';
     }
 
-    // 8. Per-contact rate limit applies to brand-new unverified submissions (verified edits skip this cap)
+    // 8. Per-contact (canonical email + 10-digit phone) rate limits apply to brand-new unverified submissions
     if (!verifiedUpdate) {
-      const contactLimit = checkRateLimit(`contact:${record.customer.email}`, nowMs);
+      const canonicalEmail = canonicalizeEmailForRateLimit(record.customer.email);
+      const contactLimit = checkRateLimit(`contact:${canonicalEmail}`, nowMs);
       if (!contactLimit.allowed) {
         return {
           status: 429,
@@ -3484,6 +3761,24 @@ export function createIntakeService({
             message: 'Too many requests for this contact address. Please wait before submitting again.'
           }
         };
+      }
+
+      if (record.customer.phoneDigits) {
+        const phoneLimit = checkRateLimit(`phone:${record.customer.phoneDigits}`, nowMs);
+        if (!phoneLimit.allowed) {
+          return {
+            status: 429,
+            headers: {
+              'Cache-Control': 'no-store',
+              'Retry-After': String(phoneLimit.retryAfterSeconds)
+            },
+            body: {
+              success: false,
+              code: 'RATE_LIMITED',
+              message: 'Too many requests for this phone number. Please wait before submitting again or call (318) 564-4360.'
+            }
+          };
+        }
       }
     }
 
@@ -3503,7 +3798,7 @@ export function createIntakeService({
     }
 
     // 9. Duration-aware calendar interval conflict check (excluding prior self-booking when updating)
-    await syncCalendarFromWebhook();
+    await syncCalendarFromWebhook({ force: true });
     const requesterEmailHash = createHash('sha256')
       .update(record.customer.email, 'utf8')
       .digest('hex');
@@ -3657,6 +3952,7 @@ export function createIntakeService({
       customerEmailHash: requesterEmailHash,
       syncedRemotely: deliveryResult.provider === 'webhook'
     });
+    lastRemoteSyncAtMs = 0; // Invalidate cached availability after verified booking/edit
 
     const updateToken = createBookingUpdateToken(
       {
@@ -3713,8 +4009,19 @@ export function createIntakeService({
    * Renders a strict-CSP HTML confirmation page for the owner's email Finish-Early action.
    * Performs zero mutations on GET (protects against email link-scanner pre-fetching).
    */
-  function renderFinishEarlyPage(token) {
-    const verification = verifyFinishEarlyToken(token, resolveEffectiveSecret(), nowFn().getTime());
+  function renderFinishEarlyPage(token, { clientIp = '' } = {}) {
+    const nowMs = nowFn().getTime();
+    const verification = verifyFinishEarlyToken(token, resolveEffectiveSecret(), nowMs);
+    if (!verification.ok && clientIp) {
+      const probeLimit = checkRateLimit(`finish-get-bad:${clientIp}`, nowMs, Math.max(15, rateLimitMax * 3));
+      if (!probeLimit.allowed) {
+        return {
+          status: 429,
+          headers: { 'Retry-After': String(probeLimit.retryAfterSeconds) },
+          html: '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="referrer" content="no-referrer"><title>Too Many Requests</title></head><body><main><h1>Too Many Requests</h1><p>Please wait a few minutes before trying again.</p></main></body></html>'
+        };
+      }
+    }
     const cspMeta =
       "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'";
 
@@ -3761,6 +4068,7 @@ export function createIntakeService({
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="${cspMeta}">
+  <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex, nofollow">
   <title>Owner Schedule Control | Smarts Pro Solutions</title>
   <link rel="icon" type="image/png" href="/assets/images/favicon-s.png">
@@ -3792,34 +4100,13 @@ export function createIntakeService({
     const now = nowFn();
     const nowMs = now.getTime();
 
-    const secFetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
-    if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    const originCheck = validateSameOriginHeaders(headers);
+    if (!originCheck.ok) {
       return {
-        status: 403,
+        status: originCheck.status,
         headers: { 'Cache-Control': 'no-store' },
-        body: { success: false, code: 'CROSS_SITE_FORBIDDEN', message: 'Cross-site requests are not permitted.' }
+        body: { success: false, code: originCheck.code, message: originCheck.message }
       };
-    }
-
-    const origin = headers.origin;
-    const host = headers.host;
-    if (origin && host) {
-      try {
-        const originUrl = new URL(origin);
-        if (originUrl.host.toLowerCase() !== String(host).toLowerCase()) {
-          return {
-            status: 403,
-            headers: { 'Cache-Control': 'no-store' },
-            body: { success: false, code: 'ORIGIN_MISMATCH', message: 'Request origin is not authorized.' }
-          };
-        }
-      } catch {
-        return {
-          status: 403,
-          headers: { 'Cache-Control': 'no-store' },
-          body: { success: false, code: 'INVALID_ORIGIN', message: 'Invalid Origin header.' }
-        };
-      }
     }
 
     const contentType = String(headers['content-type'] || '').toLowerCase();
@@ -3977,6 +4264,7 @@ export function createIntakeService({
       };
       const webhookRes = await actionTransport(webhookPayload);
       calendarSynced = Boolean(webhookRes && webhookRes.delivered);
+      lastRemoteSyncAtMs = 0; // Invalidate availability sync cache after schedule change
     } catch {
       return {
         status: 502,
@@ -4025,6 +4313,18 @@ export function createIntakeService({
     };
   }
 
+  function checkCalendarAvailabilityRateLimit(
+    clientIp = '127.0.0.1',
+    maxLimit = CALENDAR_AVAILABILITY_RATE_LIMIT_MAX
+  ) {
+    return checkRateLimit(
+      `avail:${clientIp}`,
+      nowFn().getTime(),
+      maxLimit,
+      CALENDAR_AVAILABILITY_RATE_LIMIT_WINDOW_MS
+    );
+  }
+
   async function getCalendarAvailabilityAsync() {
     await syncCalendarFromWebhook();
     return getCalendarAvailability();
@@ -4033,6 +4333,7 @@ export function createIntakeService({
   return Object.freeze({
     getCalendarAvailability,
     getCalendarAvailabilityAsync,
+    checkCalendarAvailabilityRateLimit,
     processEstimateRequest,
     renderFinishEarlyPage,
     processFinishEarlyRequest

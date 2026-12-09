@@ -45,6 +45,20 @@
     if (!card) return;
 
     const token = card.getAttribute('data-finish-token') || '';
+    // Scrub signed token query parameter from browser address bar & session history
+    if (
+      token &&
+      window.location &&
+      window.location.search &&
+      window.history &&
+      typeof window.history.replaceState === 'function'
+    ) {
+      try {
+        window.history.replaceState(null, '', window.location.pathname);
+      } catch {
+        // Non-fatal if browser restricts replaceState
+      }
+    }
     const btnNow = document.getElementById('btn-finish-now');
     const btnReleaseAll = document.getElementById('btn-finish-release-all');
     const statusBanner = document.getElementById('finish-early-status');

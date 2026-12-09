@@ -361,9 +361,15 @@
   const DISPOSABLE_OR_FAKE_EMAIL_DOMAINS = new Set([
     'mailinator.com',
     'guerrillamail.com',
+    'guerrillamailblock.com',
+    'grr.la',
+    'pokemail.net',
+    'spam4.me',
     '10minutemail.com',
     'tempmail.com',
     'temp-mail.org',
+    'tempail.com',
+    'tempr.email',
     'yopmail.com',
     'trashmail.com',
     'sharklasers.com',
@@ -372,8 +378,20 @@
     'throwawaymail.com',
     'maildrop.cc',
     'dispostable.com',
+    'discard.email',
     'mailnesia.com',
+    'mailsac.com',
+    'mailcatch.com',
+    'mailpoof.com',
     'mohmal.com',
+    'mytemp.email',
+    'burnermail.io',
+    'emailondeck.com',
+    'mintemail.com',
+    'inboxkitten.com',
+    'harakirimail.com',
+    '33mail.com',
+    'dropmail.me',
     'fake.com',
     'test.com',
     'testing.com',
@@ -382,7 +400,9 @@
     'invalid.com',
     'none.com',
     'noemail.com',
-    'noreply.com'
+    'noreply.com',
+    'example.org',
+    'example.net'
   ]);
 
   const COMMON_TYPO_EMAIL_DOMAINS = new Set([
@@ -402,10 +422,31 @@
   function containsPhishingOrUrlLinks(str) {
     if (typeof str !== 'string' || !str) return false;
     return (
-      /\b(?:https?:\/\/|www\.|mailto:|javascript:|bit\.ly\/|tinyurl\.com\/|t\.me\/|wa\.me\/)/i.test(
+      /\b(?:https?:\/\/|ftp:\/\/|file:\/\/|www\.|mailto:|javascript:|vbscript:|data:|bit\.ly\/|tinyurl\.com\/|cutt\.ly\/|rb\.gy\/|is\.gd\/|discord\.gg\/|t\.me\/|wa\.me\/)/i.test(
         str
-      ) || /\b[a-z0-9-]+\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz)\/\S*/i.test(str)
+      ) ||
+      /\[(?:url|link)(?:=|\])/i.test(str) ||
+      /\b[a-z0-9-]{2,}\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*(?:com|net|org|io|co|biz|info|xyz|top|click|link|shop|online|site|ru|cn)\b/i.test(
+        str
+      ) ||
+      /(?<![@\w.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz|shop|online|site|icu|vip|loan|bet|casino)(?:\/|\b)(?![@\w-])/i.test(
+        str
+      )
     );
+  }
+
+  function containsSensitiveSecretOrCard(str) {
+    if (typeof str !== 'string' || !str) return false;
+    if (/\b(?:\d[ -]*?){13,19}\b/.test(str)) return true;
+    if (/\bssn\s*[:#=-]?\s*\d{3}[ -]?\d{2}[ -]?\d{4}\b/i.test(str)) return true;
+    if (
+      /\b(?:alarm|security|keypad|lockbox|gate|door)\s*(?:code|pin|passcode|password)\s*(?:is\b|[:#=-])?\s*#?[0-9A-Za-z*#]{3,12}\b/i.test(
+        str
+      )
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function validateClientUsPhone(rawPhone) {
@@ -2373,7 +2414,7 @@
       notesInput.rows = 3;
       notesInput.maxLength = 1000;
       notesInput.placeholder =
-        'Priority rooms, pets, or entry notes...';
+        'Priority rooms, pets, or parking notes (do not enter gate/alarm codes or card numbers)...';
       notesInput.addEventListener('input', updateSubmitButtonLockState);
       notesWrap.append(notesLabel, notesInput);
 
@@ -3290,6 +3331,28 @@
       syncAllContactValidationUI(true);
       showIntakeStatus('error', 'Last Name Required', 'Please enter your Last Name.');
       refs.lastInput.focus();
+      return;
+    }
+    if (/[<>]/.test(firstName) || /[<>]/.test(lastName) || /[<>]/.test(notes)) {
+      syncAllContactValidationUI(true);
+      showIntakeStatus(
+        'error',
+        'Plain Text Only',
+        'HTML tags (< or >) are not permitted in contact or note fields.'
+      );
+      return;
+    }
+    if (
+      containsSensitiveSecretOrCard(firstName) ||
+      containsSensitiveSecretOrCard(lastName) ||
+      containsSensitiveSecretOrCard(notes)
+    ) {
+      syncAllContactValidationUI(true);
+      showIntakeStatus(
+        'error',
+        'Do Not Enter Sensitive Codes or Cards',
+        'For your security, please do not include payment card numbers, SSNs, or alarm/gate codes in online forms.'
+      );
       return;
     }
     if (

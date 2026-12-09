@@ -1,29 +1,5 @@
-import { defaultIntakeService, MAX_BODY_BYTES, resolveClientIp } from '../server/intake-service.mjs';
+import { defaultIntakeService, readBoundedBody, resolveClientIp } from '../server/intake-service.mjs';
 import { headers as securityHeaders } from '../scripts/build.mjs';
-
-/**
- * Reads the raw request body up to MAX_BODY_BYTES + 1 bytes so oversized payloads
- * are rejected at the transport boundary with HTTP 413.
- */
-async function readBoundedBody(req) {
-  if (typeof req.body === 'string') {
-    return req.body;
-  }
-  if (Buffer.isBuffer(req.body)) {
-    return req.body.toString('utf8');
-  }
-  const chunks = [];
-  let totalBytes = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-    totalBytes += buf.length;
-    if (totalBytes > MAX_BODY_BYTES + 1024) {
-      return 'X'.repeat(MAX_BODY_BYTES + 2);
-    }
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 /**
  * Vercel Serverless Function: POST /api/estimate-request
