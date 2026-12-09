@@ -160,9 +160,10 @@ export function createPreviewServer({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const isHostedPreview = Boolean(process.env.K_SERVICE || process.env.APP_URL);
   const port = Number(process.env.PORT || 3000);
-  const host = process.env.HOST || '127.0.0.1';
-  const allowFraming = process.env.ALLOW_PREVIEW_FRAMING === '1';
+  const host = process.env.HOST || (isHostedPreview ? '0.0.0.0' : '127.0.0.1');
+  const allowFraming = process.env.ALLOW_PREVIEW_FRAMING === '1' || isHostedPreview;
   const server = createPreviewServer({ allowFraming });
   server.listen(port, host, () => console.log(`Security preview: http://${host}:${port}`));
 }
