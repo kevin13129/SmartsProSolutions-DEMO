@@ -16,3 +16,5 @@ test-results/
 *.sql
 .DS_Store
 Thumbs.db
+public/assets/aistudio/
+.aistudio/
