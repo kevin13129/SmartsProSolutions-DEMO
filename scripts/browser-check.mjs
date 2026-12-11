@@ -85,7 +85,43 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   await evaluate('document.fonts.ready.then(() => true)');
-  await evaluate('document.querySelector(".construction-screen")?.remove()');
+  // Wait for sleek initial one-page loader to dismiss cleanly (max 1.8s)
+  for (let attempt = 0; attempt < 25; attempt++) {
+    if (await evaluate('document.getElementById("page-loader")?.classList.contains("is-loaded")')) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(await evaluate('document.getElementById("page-loader").classList.contains("is-loaded")'), true, 'One-page loader should dismiss cleanly');
+  assert.equal(await evaluate('document.getElementById("page-loader").getAttribute("aria-hidden")'), 'true');
+
+  // Verify hero background video reel is completely isolated from hovering/clicking the 4 service buttons
+  const activeVideoIndexBefore = await evaluate('document.querySelector(".hero-bg-video.is-active")?.getAttribute("data-video-index")');
+  await evaluate(`(() => {
+    const btns = [...document.querySelectorAll('.hero-service-btn')];
+    btns.forEach(btn => {
+      btn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      btn.focus();
+      btn.click();
+    });
+  })()`);
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.equal(
+    await evaluate('document.querySelector(".hero-bg-video.is-active")?.getAttribute("data-video-index")'),
+    activeVideoIndexBefore,
+    'Hovering or clicking hero services must NOT switch or reset the background video'
+  );
+  assert.equal(
+    await evaluate('document.getElementById("hero-preview-title").textContent'),
+    'Commercial & Office Janitorial',
+    'Desktop service preview card still updates cleanly when switching services'
+  );
+  // Reset back to Residential active state for downstream checks
+  await evaluate('document.querySelector(\'.hero-service-btn[data-hero-service="residential"]\').click()');
+  // Verify network/video failure gracefully falls back to crisp photography underneath
+  assert.equal(await evaluate('getComputedStyle(document.querySelector(".hero-fallback-img.is-active")).opacity'), '1');
+  await evaluate('document.querySelector(".hero-bg-video.is-active").dispatchEvent(new Event("error"))');
+  assert.equal(await evaluate('document.querySelector(".hero-bg-video.is-active").dataset.failed'), 'true');
+  assert.equal(await evaluate('document.querySelector(".hero-bg-video.is-active").classList.contains("is-ready")'), false);
+
   assert.deepEqual(await evaluate('window.__violations'), [], 'Legitimate page triggered CSP');
   assert.deepEqual(exceptions, [], 'Runtime errors');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 250);

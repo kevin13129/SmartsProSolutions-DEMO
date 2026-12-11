@@ -21,6 +21,19 @@
 </head>
 <body>
 
+  <!-- Sleek One-Page Brand Loader (compositor-only exit; pure-CSS auto-dismiss fallback if JS is off) -->
+  <div class="page-loader" id="page-loader" role="status" aria-live="polite" aria-label="Loading Smarts Pro Solutions">
+    <div class="page-loader-inner">
+      <div class="page-loader-emblem">
+        <img src="assets/images/logo-transparent.png" alt="Smarts Pro Solutions" class="page-loader-logo" width="380" height="269" decoding="async" fetchpriority="high">
+      </div>
+      <div class="page-loader-track" aria-hidden="true">
+        <span class="page-loader-bar"></span>
+      </div>
+      <p class="page-loader-tagline">Clean Spaces. Happier &amp; Healthier Lives.</p>
+    </div>
+  </div>
+
   <!-- Top Announcement Bar (Desktop Utility Strip; moved into Slide-Out Drawer on Mobile) -->
   <div class="top-bar">
     <div class="container top-bar-inner">
@@ -277,7 +290,7 @@
         <div class="hero-launcher-card" role="region" aria-label="Start an instant cleaning estimate">
           <p class="hero-launcher-prompt">Choose a service to start your estimate</p>
           <div class="hero-launcher-grid">
-            <button type="button" class="hero-service-btn is-active" data-hero-service="residential" data-hero-clip="0" aria-pressed="true">
+            <button type="button" class="hero-service-btn is-active" data-hero-service="residential" aria-pressed="true">
               <span class="hero-service-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
               </span>
@@ -287,7 +300,7 @@
               </span>
             </button>
 
-            <button type="button" class="hero-service-btn" data-hero-service="moveinout" data-hero-clip="1" aria-pressed="false">
+            <button type="button" class="hero-service-btn" data-hero-service="moveinout" aria-pressed="false">
               <span class="hero-service-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline><line x1="12" y1="22.08" x2="12" y2="12"></line></svg>
               </span>
@@ -297,7 +310,7 @@
               </span>
             </button>
 
-            <button type="button" class="hero-service-btn" data-hero-service="airbnb" data-hero-clip="1" aria-pressed="false">
+            <button type="button" class="hero-service-btn" data-hero-service="airbnb" aria-pressed="false">
               <span class="hero-service-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5 12 3l9 7.5"></path><path d="M5 9.5V20h14V9.5"></path><path d="M9 20v-6h6v6"></path></svg>
               </span>
@@ -307,7 +320,7 @@
               </span>
             </button>
 
-            <button type="button" class="hero-service-btn" data-hero-service="commercial" data-hero-clip="2" aria-pressed="false">
+            <button type="button" class="hero-service-btn" data-hero-service="commercial" aria-pressed="false">
               <span class="hero-service-icon" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 21h20"></path><path d="M5 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16"></path><path d="M16 10h3a2 2 0 0 1 2 2v9"></path><path d="M9 21v-4h3v4"></path></svg>
               </span>

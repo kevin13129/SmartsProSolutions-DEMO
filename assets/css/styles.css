@@ -114,6 +114,137 @@ button, input, select, textarea {
 }
 
 /* ==========================================================================
+   SLEEK ONE-PAGE INITIAL LOADER (COMPOSITOR-ONLY EXIT + NON-JS CSS FAILSAFE)
+   ========================================================================== */
+.page-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background:
+    radial-gradient(62% 52% at 50% 42%, rgba(0, 102, 204, 0.22) 0%, rgba(7, 30, 61, 0) 70%),
+    radial-gradient(45% 40% at 58% 64%, rgba(94, 177, 51, 0.12) 0%, rgba(7, 30, 61, 0) 72%),
+    linear-gradient(160deg, #092244 0%, #071E3D 55%, #05162E 100%);
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 0.48s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.52s cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0s linear 0.52s;
+  animation: pageLoaderAutoDismiss 0.45s cubic-bezier(0.16, 1, 0.3, 1) 2.2s forwards;
+}
+
+.page-loader.is-loaded {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, -10px, 0);
+  animation: none;
+}
+
+.page-loader-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 1.25rem;
+  max-width: 280px;
+  animation: pageLoaderContentIn 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.page-loader-emblem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 112px;
+  border-radius: 28px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 20px 44px rgba(2, 12, 27, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.22);
+  padding: 0.9rem;
+}
+
+.page-loader-logo {
+  width: 100%;
+  height: auto;
+  max-height: 76px;
+  object-fit: contain;
+}
+
+.page-loader-track {
+  position: relative;
+  width: 148px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.page-loader-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 58%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(0, 180, 216, 0.25) 0%, #00B4D8 45%, #6DC23B 100%);
+  transform: translate3d(-100%, 0, 0);
+  animation: pageLoaderSweep 1.15s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+}
+
+.page-loader-tagline {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: rgba(226, 232, 240, 0.82);
+  line-height: 1.4;
+}
+
+@keyframes pageLoaderContentIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes pageLoaderSweep {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(210%, 0, 0);
+  }
+}
+
+@keyframes pageLoaderAutoDismiss {
+  0% {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  99% {
+    opacity: 0;
+    visibility: visible;
+    pointer-events: none;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+/* ==========================================================================
    TOP ANNOUNCEMENT BAR (DESKTOP UTILITY BAR)
    ========================================================================== */
 .top-bar {
@@ -773,7 +904,9 @@ button, input, select, textarea {
   height: 100%;
   z-index: 1;
   overflow: hidden;
-  background-color: var(--navy-dark);
+  background:
+    radial-gradient(65% 75% at 74% 38%, rgba(0, 102, 204, 0.28) 0%, rgba(7, 30, 61, 0) 70%),
+    linear-gradient(125deg, #071E3D 0%, #0B2545 55%, #08203F 100%);
 }
 
 .hero-fallback-img {
@@ -1128,6 +1261,9 @@ button, input, select, textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .page-loader {
+    display: none !important;
+  }
   .hero-fallback-img,
   .hero-bg-video,
   .hero-service-btn,
