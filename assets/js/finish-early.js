@@ -62,12 +62,46 @@
     const btnNow = document.getElementById('btn-finish-now');
     const btnCustom = document.getElementById('btn-finish-custom');
     const selectCustomTime = document.getElementById('finish-early-custom-time');
+    const selectTargetDate = document.getElementById('finish-early-target-date');
+    const dateDisplayEl = document.getElementById('finish-early-date-display');
+    const copyDateEl = document.getElementById('finish-early-copy-date');
+    const gcalLinkEl = document.getElementById('finish-early-gcal-link');
     const btnReleaseAll = document.getElementById('btn-finish-release-all');
     const btnCancelSeries = document.getElementById('btn-finish-cancel-series');
     const dangerZone = document.getElementById('finish-early-danger-zone');
     const statusBanner = document.getElementById('finish-early-status');
 
     if (!token || !statusBanner) return;
+
+    function syncSelectedTargetDateUi() {
+      if (!selectTargetDate) return;
+      const selectedOption = selectTargetDate.options[selectTargetDate.selectedIndex];
+      const iso = String(selectTargetDate.value || '').trim();
+      if (selectedOption) {
+        const cleanLabel = String(selectedOption.textContent || '').replace(/\s*\(\d{4}-\d{2}-\d{2}\)\s*$/, '').trim();
+        if (cleanLabel) {
+          if (dateDisplayEl) dateDisplayEl.textContent = cleanLabel;
+          if (copyDateEl) copyDateEl.textContent = `${cleanLabel} only`;
+        }
+      }
+      const parts = iso.split('-').map(Number);
+      if (gcalLinkEl && parts.length === 3 && parts.every((n) => Number.isInteger(n) && n > 0)) {
+        gcalLinkEl.setAttribute(
+          'href',
+          `https://calendar.google.com/calendar/r/day/${parts[0]}/${parts[1]}/${parts[2]}`
+        );
+      }
+      // If another date in a recurring series is selected after clearing one day, re-reveal single-day controls
+      if (btnNow) btnNow.classList.remove('is-hidden');
+      if (btnReleaseAll) btnReleaseAll.classList.remove('is-hidden');
+      document.querySelectorAll('.finish-early-custom-panel').forEach((panel) => {
+        panel.classList.remove('is-hidden');
+      });
+    }
+
+    if (selectTargetDate) {
+      selectTargetDate.addEventListener('change', syncSelectedTargetDateUi);
+    }
 
     const actionButtons = [btnNow, btnCustom, btnReleaseAll, btnCancelSeries].filter(Boolean);
     let inFlight = false;
@@ -123,6 +157,7 @@
         btn.disabled = true;
       });
       if (selectCustomTime) selectCustomTime.disabled = true;
+      if (selectTargetDate) selectTargetDate.disabled = true;
 
       renderStatus(
         statusBanner,
@@ -133,11 +168,14 @@
           : 'Syncing your single-day schedule update with Google Calendar and smartsprosolutions.com...'
       );
 
+      const selectedTargetDate = selectTargetDate ? String(selectTargetDate.value || '').trim() : '';
+
       try {
         const result = await window.SmartsProBackend.confirmFinishEarly(
           token,
           mode,
-          customEndMinutes
+          customEndMinutes,
+          selectedTargetDate
         );
         if (result && result.success) {
           const successHeading = result.cancelSeries
@@ -155,18 +193,28 @@
           if (result.releaseAll || result.cancelSeries) {
             if (btnNow) btnNow.classList.add('is-hidden');
             if (btnReleaseAll) btnReleaseAll.classList.add('is-hidden');
-            const customPanel = document.querySelector('.finish-early-custom-panel');
-            if (customPanel) customPanel.classList.add('is-hidden');
+            document.querySelectorAll('.finish-early-custom-panel').forEach((panel) => {
+              if (panel.id === 'finish-early-date-panel' && !result.cancelSeries) {
+                return;
+              }
+              panel.classList.add('is-hidden');
+            });
             if (result.cancelSeries && dangerZone) {
               dangerZone.classList.add('is-hidden');
-            } else if (btnCancelSeries) {
-              btnCancelSeries.disabled = false;
+            } else {
+              if (btnCancelSeries) btnCancelSeries.disabled = false;
+              if (selectTargetDate) selectTargetDate.disabled = false;
+              actionButtons.forEach((btn) => {
+                btn.disabled = false;
+              });
+              if (selectCustomTime) selectCustomTime.disabled = false;
             }
           } else {
             actionButtons.forEach((btn) => {
               btn.disabled = false;
             });
             if (selectCustomTime) selectCustomTime.disabled = false;
+            if (selectTargetDate) selectTargetDate.disabled = false;
           }
         } else {
           renderStatus(
@@ -179,6 +227,7 @@
             btn.disabled = false;
           });
           if (selectCustomTime) selectCustomTime.disabled = false;
+          if (selectTargetDate) selectTargetDate.disabled = false;
         }
       } finally {
         inFlight = false;

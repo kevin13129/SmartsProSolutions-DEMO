@@ -3282,6 +3282,224 @@ test('19. Direct Google Calendar links, cached-browser 24-hr edit cutoff & singl
   );
 });
 
+test('20. Legacy Apps Script v5 wire protection, webhook rollback before local mutation, and recurring future-date single-day cancellation', async () => {
+  const wirePayloads = [];
+  let simulatedWebhookMode = 'legacy_v5'; // 'legacy_v5' | 'network_fail' | 'v10_ok'
+  const origFetch = globalThis.fetch;
+  let activeNow = new Date('2026-11-09T15:00:00Z'); // Monday 2026-11-09 9:00 AM CST
+
+  process.env.EMAIL_WEBHOOK_URL = 'https://script.google.com/macros/s/test-v10-single-day-guard/exec';
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith('https://script.google.com/')) {
+      if ((init.method || 'GET').toUpperCase() === 'GET') {
+        return new Response(JSON.stringify({ ok: true, scriptVersion: '2026-12-v10', busyIntervals: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      const parsedBody = JSON.parse(init.body);
+      wirePayloads.push(parsedBody);
+      if (parsedBody.action === 'createBooking') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            scriptVersion: '2026-12-v10',
+            ownerEmailSent: true,
+            customerEmailSent: true,
+            calendarSynced: true
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (parsedBody.action === 'finishEarly') {
+        if (simulatedWebhookMode === 'network_fail') {
+          return new Response('Upstream error', { status: 502, headers: { 'Content-Type': 'text/plain' } });
+        }
+        if (simulatedWebhookMode === 'legacy_v5') {
+          // Legacy Dec 2 Version 5 returned { ok: true, updated: true } without scope/scriptVersion,
+          // and previously wiped the entire series whenever wire `releaseAll === true`.
+          return new Response(JSON.stringify({ ok: true, updated: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        const scope = parsedBody.cancelSeries
+          ? 'series_canceled'
+          : parsedBody.clearSingleDay
+            ? 'single_day_cleared'
+            : 'single_day_shortened';
+        return new Response(
+          JSON.stringify({ ok: true, updated: true, scope, scriptVersion: '2026-12-v10' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+    return origFetch(url, init);
+  };
+
+  try {
+    const sentOwnerPackages = [];
+    const service = createIntakeService({
+      nowFn: () => activeNow,
+      includeBaselineSchedule: false,
+      finishEarlySecret: 'test-v10-single-day-guard-secret-32-chars-min',
+      mailTransport: async (emailPackage) => {
+        sentOwnerPackages.push(emailPackage);
+        return { delivered: true, provider: 'test-double' };
+      }
+    });
+
+    const bookRes = await service.processEstimateRequest({
+      rawBody: JSON.stringify({
+        customer: {
+          firstName: 'Recurring',
+          lastName: 'Client',
+          phone: '(318) 555-0144',
+          email: 'recurring.client@example.com',
+          notes: 'Weekly recurring booking'
+        },
+        appointment: { preferredDate: '2026-11-12', preferredWindow: '08:00-11:00' },
+        quote: {
+          serviceCategory: 'residential',
+          serviceType: 'standard',
+          propertyType: '',
+          scopeMode: 'full',
+          bedrooms: 3,
+          fullBaths: 2,
+          halfBaths: 0,
+          extraLivingRooms: 0,
+          sqft: 1800,
+          additionalInfo: {
+            hasPets: 'no',
+            lastCleaned: '1-3 Months ago',
+            occupancy: 'Occupied, we live there',
+            condition: 'Average, normal use'
+          },
+          frequency: 'weekly',
+          serviceDetails: '',
+          addons: { fridge: 0, fridgeDouble: 0, oven: 0, dishes: 0, windows: 0, powerWashWindows: 0, pets: 0 }
+        },
+        companyWebsite: ''
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.40.0.1'
+    });
+    assert.equal(bookRes.status, 200);
+    const feToken = new URL(sentOwnerPackages[0].finishEarlyUrl).searchParams.get('token');
+    assert.ok(feToken);
+
+    // 1. Finish-Early HTML renders recurring date selector with upcoming weekly dates and strict CSP (no inline styles)
+    const page1 = service.renderFinishEarlyPage(feToken);
+    assert.equal(page1.status, 200);
+    assert.ok(page1.html.includes('id="finish-early-target-date"'));
+    assert.ok(page1.html.includes('value="2026-11-12"'));
+    assert.ok(page1.html.includes('value="2026-11-19"'));
+    assert.ok(page1.html.includes('value="2026-11-26"'));
+    assert.equal(/\sstyle\s*=/i.test(page1.html), false);
+
+    // 2. Legacy v5 protection + rollback: wire payload MUST send releaseAll: false, clearSingleDay: true
+    //    so legacy v5 can NEVER trigger deleteEventSeries(), AND server fails closed (502 OUTDATED_CALENDAR_SCRIPT)
+    //    leaving local availability BOOKED (zero out-of-sync state drift).
+    simulatedWebhookMode = 'legacy_v5';
+    const legacyAttempt = await service.processFinishEarlyRequest({
+      rawBody: JSON.stringify({ token: feToken, mode: 'release_all' }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.40.0.2'
+    });
+    assert.equal(legacyAttempt.status, 502);
+    assert.equal(legacyAttempt.body.code, 'OUTDATED_CALENDAR_SCRIPT');
+    const legacyWire = wirePayloads[wirePayloads.length - 1];
+    assert.equal(legacyWire.releaseAll, false, 'Wire payload must NEVER send releaseAll:true on single-day clear');
+    assert.equal(legacyWire.clearSingleDay, true, 'Wire payload must send clearSingleDay:true');
+    assert.equal(legacyWire.cancelSeries, false);
+
+    const availAfterLegacyReject = service.getCalendarAvailability();
+    assert.equal(
+      availAfterLegacyReject.availableDates.find(d => d.date === '2026-11-12').slots.find(s => s.slotId === '08:00-11:00').status,
+      'BOOKED',
+      'Local slot must remain BOOKED when calendar webhook rejects or is outdated'
+    );
+
+    // 3. Network failure rollback (Finding B01): HTTP 502 from Apps Script leaves local hold untouched
+    simulatedWebhookMode = 'network_fail';
+    const failAttempt = await service.processFinishEarlyRequest({
+      rawBody: JSON.stringify({ token: feToken, mode: 'release_all' }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.40.0.2'
+    });
+    assert.equal(failAttempt.status, 502);
+    assert.equal(failAttempt.body.code, 'CALENDAR_SYNC_FAILED');
+    assert.equal(
+      service.getCalendarAvailability().availableDates.find(d => d.date === '2026-11-12').slots.find(s => s.slotId === '08:00-11:00').status,
+      'BOOKED',
+      'Local slot must remain BOOKED when calendar webhook fails'
+    );
+
+    // 4. Forged off-series targetDate is rejected (400 INVALID_TARGET_DATE)
+    simulatedWebhookMode = 'v10_ok';
+    const forgedDateAttempt = await service.processFinishEarlyRequest({
+      rawBody: JSON.stringify({ token: feToken, mode: 'release_all', targetDate: '2026-11-13' }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.40.0.2'
+    });
+    assert.equal(forgedDateAttempt.status, 400);
+    assert.equal(forgedDateAttempt.body.code, 'INVALID_TARGET_DATE');
+
+    // 5. Clearing ONLY Week 2 (targetDate: 2026-11-19) frees 2026-11-19 while keeping Week 1 (2026-11-12) AND future week (2026-12-03) BOOKED
+    const clearWeek2 = await service.processFinishEarlyRequest({
+      rawBody: JSON.stringify({ token: feToken, mode: 'release_all', targetDate: '2026-11-19' }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.40.0.2'
+    });
+    assert.equal(clearWeek2.status, 200);
+    assert.equal(clearWeek2.body.date, '2026-11-19');
+    assert.equal(clearWeek2.body.clearSingleDay, true);
+    assert.equal(clearWeek2.body.cancelSeries, false);
+    const availAfterWeek2Clear = service.getCalendarAvailability();
+    assert.equal(
+      availAfterWeek2Clear.availableDates.find(d => d.date === '2026-11-12').slots.find(s => s.slotId === '08:00-11:00').status,
+      'BOOKED',
+      'Week 1 (2026-11-12) must remain BOOKED when Week 2 is cleared'
+    );
+    assert.equal(
+      availAfterWeek2Clear.availableDates.find(d => d.date === '2026-11-19').slots.find(s => s.slotId === '08:00-11:00').status,
+      'AVAILABLE',
+      'Cleared Week 2 (2026-11-19) must become AVAILABLE'
+    );
+    assert.equal(
+      availAfterWeek2Clear.availableDates.find(d => d.date === '2026-12-03').slots.find(s => s.slotId === '08:00-11:00').status,
+      'BOOKED',
+      'Future Thursday (2026-12-03) must remain BOOKED when Week 2 is cleared'
+    );
+
+    // 6. Three weeks later (Thu 2026-12-03), the same owner email link still works and defaults to 2026-12-03
+    activeNow = new Date('2026-12-03T12:00:00Z'); // 6:00 AM CST on 2026-12-03 (outside 2-hr cold cutoff for 8:00 AM)
+    const clearWeek4 = await service.processFinishEarlyRequest({
+      rawBody: JSON.stringify({ token: feToken, mode: 'release_all' }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.40.0.2'
+    });
+    assert.equal(clearWeek4.status, 200);
+    assert.equal(clearWeek4.body.date, '2026-12-03');
+    assert.equal(clearWeek4.body.cancelSeries, false);
+    const availOnDec3 = service.getCalendarAvailability();
+    assert.equal(
+      availOnDec3.availableDates.find(d => d.date === '2026-12-03').slots.find(s => s.slotId === '08:00-11:00').status,
+      'AVAILABLE',
+      'Cleared Dec 3 occurrence must become AVAILABLE'
+    );
+    assert.equal(
+      availOnDec3.availableDates.find(d => d.date === '2026-12-10').slots.find(s => s.slotId === '08:00-11:00').status,
+      'BOOKED',
+      'Following week (2026-12-10) must still remain BOOKED'
+    );
+  } finally {
+    delete process.env.EMAIL_WEBHOOK_URL;
+    globalThis.fetch = origFetch;
+  }
+});
+
 
 
 

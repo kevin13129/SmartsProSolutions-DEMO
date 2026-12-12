@@ -2714,7 +2714,11 @@ export function isSafeWebhookUrl(urlString) {
   return true;
 }
 
-async function assertWebhookJsonSuccess(response, label, { requireCustomerEmailConfirmed = false } = {}) {
+async function assertWebhookJsonSuccess(
+  response,
+  label,
+  { requireCustomerEmailConfirmed = false, expectedFinishEarlyScope = '' } = {}
+) {
   if (!response.ok) {
     throw new Error(`${label} returned HTTP ${response.status}`);
   }
@@ -2726,8 +2730,8 @@ async function assertWebhookJsonSuccess(response, label, { requireCustomerEmailC
       `${label} returned an HTML page instead of JSON (verify Apps Script "Who has access: Anyone" and permissions)`
     );
   }
+  let parsed = null;
   if (trimmed) {
-    let parsed;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
@@ -2751,9 +2755,23 @@ async function assertWebhookJsonSuccess(response, label, { requireCustomerEmailC
         `${label} is running an older Apps Script deployment without customer email confirmation (customerEmailSent !== true)`
       );
     }
-  } else if (requireCustomerEmailConfirmed) {
-    throw new Error(`${label} returned an empty response without customerEmailSent confirmation`);
+    if (expectedFinishEarlyScope) {
+      if (parsed && parsed.updated === false) {
+        throw new Error(`${label} did not find a matching Google Calendar event on that date`);
+      }
+      if (expectedFinishEarlyScope === 'single_day_cleared' && (!parsed || parsed.scope !== 'single_day_cleared')) {
+        throw new Error(
+          `${label} is running an outdated deployment (pre-v9) without single-day cancellation support. Open Manage deployments -> Edit -> New version`
+        );
+      }
+      if (parsed && parsed.scope && parsed.scope !== expectedFinishEarlyScope) {
+        throw new Error(`${label} returned unexpected calendar scope "${parsed.scope}"`);
+      }
+    }
+  } else if (requireCustomerEmailConfirmed || expectedFinishEarlyScope) {
+    throw new Error(`${label} returned an empty response without confirmation`);
   }
+  return parsed;
 }
 
 /**
@@ -2909,6 +2927,21 @@ async function defaultCalendarActionTransport(payload) {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const actionName = String(payload?.action || 'finishEarly');
   const refCode = String(payload?.referenceCode || '');
+  const isCancelSeries = Boolean(payload?.cancelSeries);
+  const isClearSingleDay = Boolean(payload?.clearSingleDay || (payload?.releaseAll && !isCancelSeries));
+  // SAFETY GUARD: Legacy Apps Script deployments (Version 5 - v8) treated `releaseAll: true` as
+  // `ser.deleteEventSeries()`, wiping out the entire recurring series! Never send `releaseAll: true`
+  // over HTTP unless `cancelSeries` is explicitly true; send `clearSingleDay: true` + `releaseAll: false`
+  // so even an un-redeployed legacy script can NEVER delete future recurring appointments.
+  const wirePayload =
+    actionName === 'finishEarly'
+      ? {
+          ...payload,
+          cancelSeries: isCancelSeries,
+          clearSingleDay: isClearSingleDay,
+          releaseAll: isCancelSeries
+        }
+      : { ...payload };
   const webhookAuth = webhookSecret
     ? {
         ts: timestamp,
@@ -2918,7 +2951,7 @@ async function defaultCalendarActionTransport(payload) {
       }
     : undefined;
   const bodyString = JSON.stringify({
-    ...payload,
+    ...wirePayload,
     ...(webhookAuth ? { webhookAuth } : {})
   });
   const headers = {
@@ -2937,8 +2970,98 @@ async function defaultCalendarActionTransport(payload) {
     signal: AbortSignal.timeout(12000),
     body: bodyString
   });
-  await assertWebhookJsonSuccess(response, 'Calendar webhook');
+  const expectedFinishEarlyScope =
+    actionName === 'finishEarly'
+      ? isCancelSeries
+        ? 'series_canceled'
+        : isClearSingleDay
+          ? 'single_day_cleared'
+          : 'single_day_shortened'
+      : '';
+  await assertWebhookJsonSuccess(response, 'Calendar webhook', {
+    expectedFinishEarlyScope
+  });
   return { delivered: true, provider: 'webhook' };
+}
+
+const RECURRING_BOOKING_FREQUENCIES = new Set(['weekly', 'biweekly', 'monthly']);
+
+function isRecurringBookingFrequency(freq) {
+  return RECURRING_BOOKING_FREQUENCIES.has(String(freq || '').trim().toLowerCase());
+}
+
+function isRecurringOccurrenceDate(anchorIso, freq, candidateIso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(anchorIso) || !/^\d{4}-\d{2}-\d{2}$/.test(candidateIso)) {
+    return false;
+  }
+  if (candidateIso < anchorIso) return false;
+  if (candidateIso === anchorIso) return true;
+  const cleanFreq = String(freq || '').trim().toLowerCase();
+  if (!isRecurringBookingFrequency(cleanFreq)) {
+    return false;
+  }
+  const anchorMs = Date.parse(`${anchorIso}T12:00:00Z`);
+  const candMs = Date.parse(`${candidateIso}T12:00:00Z`);
+  if (!Number.isFinite(anchorMs) || !Number.isFinite(candMs)) return false;
+
+  if (cleanFreq === 'weekly' || cleanFreq === 'biweekly') {
+    const stepDays = cleanFreq === 'weekly' ? 7 : 14;
+    const diffDays = Math.round((candMs - anchorMs) / (24 * 60 * 60 * 1000));
+    return diffDays >= 0 && diffDays % stepDays === 0;
+  }
+
+  if (cleanFreq === 'monthly') {
+    const [origY, origM, origD] = anchorIso.split('-').map(Number);
+    const [candY, candM, candD] = candidateIso.split('-').map(Number);
+    if (candD !== origD) return false;
+    const monthDiff = (candY - origY) * 12 + (candM - origM);
+    if (monthDiff < 0) return false;
+    const maxDayInMonth = new Date(Date.UTC(candY, candM, 0, 12, 0, 0)).getUTCDate();
+    return origD <= maxDayInMonth;
+  }
+
+  return false;
+}
+
+function computeUpcomingRecurringDates(anchorIso, freq, fromIso, maxCount = 12) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(anchorIso)) return [];
+  const cleanFreq = String(freq || '').trim().toLowerCase();
+  const minIso = /^\d{4}-\d{2}-\d{2}$/.test(fromIso) ? fromIso : anchorIso;
+  if (!isRecurringBookingFrequency(cleanFreq)) {
+    return anchorIso >= minIso ? [anchorIso] : [];
+  }
+
+  const results = [];
+  if (cleanFreq === 'weekly' || cleanFreq === 'biweekly') {
+    const stepDays = cleanFreq === 'weekly' ? 7 : 14;
+    let cursor = anchorIso;
+    let guard = 0;
+    while (results.length < maxCount && guard < 260) {
+      if (cursor >= minIso) {
+        results.push(cursor);
+      }
+      cursor = addDaysToIsoDate(cursor, stepDays);
+      guard += 1;
+    }
+    return results;
+  }
+
+  if (cleanFreq === 'monthly') {
+    const [origY, origM, origD] = anchorIso.split('-').map(Number);
+    for (let mOffset = 0; mOffset < 36 && results.length < maxCount; mOffset++) {
+      const totalM = origM - 1 + mOffset;
+      const targetY = origY + Math.floor(totalM / 12);
+      const targetM = (totalM % 12) + 1;
+      const maxDayInMonth = new Date(Date.UTC(targetY, targetM, 0, 12, 0, 0)).getUTCDate();
+      if (origD <= maxDayInMonth) {
+        const nextIso = `${targetY}-${String(targetM).padStart(2, '0')}-${String(origD).padStart(2, '0')}`;
+        if (nextIso >= minIso) {
+          results.push(nextIso);
+        }
+      }
+    }
+  }
+  return results;
 }
 
 /**
@@ -3562,12 +3685,16 @@ export function createIntakeService({
 
   function buildFinishEarlyConfirmationUrl(record, referenceCode, headers) {
     const siteOrigin = resolvePublicSiteOrigin(headers);
-    const expMs = Date.parse(`${record.appointment.preferredDate}T23:59:59Z`) + 2 * 24 * 60 * 60 * 1000;
+    const freq = String(record.quote?.frequency || '').trim().toLowerCase();
+    const isRecurring = isRecurringBookingFrequency(freq);
+    const ttlMs = isRecurring ? 180 * 24 * 60 * 60 * 1000 : 2 * 24 * 60 * 60 * 1000;
+    const expMs = Date.parse(`${record.appointment.preferredDate}T23:59:59Z`) + ttlMs;
     const token = createFinishEarlyToken(
       {
         v: 1,
         ref: referenceCode,
         date: record.appointment.preferredDate,
+        ...(isRecurring ? { freq } : {}),
         slotId: record.appointment.preferredWindow,
         startMin: record.appointment.startMinutes,
         endMin: record.appointment.endMinutes,
@@ -4216,9 +4343,37 @@ export function createIntakeService({
         </div>`;
     } else {
       const p = verification.payload;
-      const dateFormatted = formatReadableDate(p.date);
+      const existingLocalForPage = localBookings.get(p.ref);
+      const pageFreq = String(
+        p.freq || (existingLocalForPage && existingLocalForPage.frequency) || ''
+      )
+        .trim()
+        .toLowerCase();
+      const pageBusinessToday = getBusinessTodayIso(nowFn());
+      const upcomingDates = isRecurringBookingFrequency(pageFreq)
+        ? computeUpcomingRecurringDates(p.date, pageFreq, pageBusinessToday, 12)
+        : [];
+      const activeDateIso = upcomingDates.length > 0 ? upcomingDates[0] : p.date;
+      const dateFormatted = formatReadableDate(activeDateIso);
       const startLabel = formatMinutesAsTime(p.startMin);
       const endLabel = formatMinutesAsTime(p.endMin);
+      const recurringDatePickerHtml =
+        upcomingDates.length > 1
+          ? `
+          <div class="finish-early-custom-panel" id="finish-early-date-panel">
+            <label class="finish-early-custom-label" for="finish-early-target-date">Which Single Date in This Recurring Series? (Future Dates Stay Booked):</label>
+            <div class="finish-early-custom-row">
+              <select id="finish-early-target-date" class="finish-early-select" aria-label="Select single date in recurring series">
+                ${upcomingDates
+                  .map(
+                    (iso, idx) =>
+                      `<option value="${escapeHtml(iso)}"${idx === 0 ? ' selected' : ''}>${escapeHtml(formatReadableDate(iso))} (${escapeHtml(iso)})</option>`
+                  )
+                  .join('')}
+              </select>
+            </div>
+          </div>`
+          : '';
       const customTimeOptions = [];
       for (let m = p.startMin + 15; m <= p.endMin; m += 15) {
         const suffix = m === p.endMin ? ' (Original End Time)' : '';
@@ -4239,7 +4394,7 @@ export function createIntakeService({
             </div>
           </div>`
           : '';
-      const isoDateParts = String(p.date || '').split('-').map(Number);
+      const isoDateParts = String(activeDateIso || '').split('-').map(Number);
       const ownerDayCalUrl =
         isoDateParts.length === 3 && isoDateParts.every((n) => Number.isInteger(n) && n > 0)
           ? `https://calendar.google.com/calendar/r/day/${isoDateParts[0]}/${isoDateParts[1]}/${isoDateParts[2]}`
@@ -4249,14 +4404,15 @@ export function createIntakeService({
           <span class="finish-early-kicker">Smarts Pro Solutions &bull; Owner Early-Completion Tool</span>
           <h1>Finish Cleaning Early &amp; Re-Open Calendar</h1>
           <p class="finish-early-copy">
-            Shorten or clear <strong>${escapeHtml(dateFormatted)} only</strong> (future recurring dates stay booked) and re-open remaining weekday time on <strong>smartsprosolutions.com</strong> after an automatic <strong>30-minute heads-up buffer</strong>.
+            Shorten or clear <strong id="finish-early-copy-date">${escapeHtml(dateFormatted)} only</strong> (future recurring dates stay booked) and re-open remaining weekday time on <strong>smartsprosolutions.com</strong> after an automatic <strong>30-minute heads-up buffer</strong>.
           </p>
           <div class="finish-early-summary">
             <div class="finish-early-row"><span>Reference ID:</span><strong>${escapeHtml(p.ref)}</strong></div>
-            <div class="finish-early-row"><span>Appointment Date:</span><strong>${escapeHtml(dateFormatted)}</strong></div>
+            <div class="finish-early-row"><span>Appointment Date:</span><strong id="finish-early-date-display">${escapeHtml(dateFormatted)}</strong></div>
             <div class="finish-early-row"><span>Scheduled Calendar Block:</span><strong>${escapeHtml(startLabel)} &ndash; ${escapeHtml(endLabel)}</strong></div>
           </div>
           <div class="finish-early-actions" id="finish-early-actions">
+            ${recurringDatePickerHtml}
             <button type="button" class="btn btn-green btn-lg" id="btn-finish-now" data-finish-mode="now">Confirm Finished Early Now (This Day Only)</button>
             ${customPickerHtml}
             <button type="button" class="btn btn-outline btn-sm" id="btn-finish-release-all" data-finish-mode="release_all">Clear This Day&rsquo;s Slot Only (Keep Future Dates)</button>
@@ -4267,7 +4423,7 @@ export function createIntakeService({
           </div>
           <div class="intake-status-banner is-hidden" id="finish-early-status" role="status" aria-live="polite"></div>
           <div class="finish-early-footer">
-            <a href="${escapeHtml(ownerDayCalUrl)}" target="_blank" rel="noopener noreferrer">Open This Date in Google Calendar &rarr;</a>
+            <a id="finish-early-gcal-link" href="${escapeHtml(ownerDayCalUrl)}" target="_blank" rel="noopener noreferrer">Open This Date in Google Calendar &rarr;</a>
             <span class="finish-early-footer-sep" aria-hidden="true">&bull;</span>
             <a href="/">View Live Website Schedule &rarr;</a>
           </div>
@@ -4370,7 +4526,7 @@ export function createIntakeService({
       };
     }
 
-    const allowedKeys = new Set(['token', 'mode', 'customEndMinutes']);
+    const allowedKeys = new Set(['token', 'mode', 'customEndMinutes', 'targetDate']);
     if (!hasOnlyAllowedKeys(parsed, allowedKeys)) {
       return {
         status: 400,
@@ -4436,14 +4592,56 @@ export function createIntakeService({
     }
 
     const tokenPayload = verification.payload;
+    const existingLocalForFreq = localBookings.get(tokenPayload.ref);
+    const effectiveFreq = String(
+      tokenPayload.freq || (existingLocalForFreq && existingLocalForFreq.frequency) || ''
+    )
+      .trim()
+      .toLowerCase();
+    const isRecurringBooking = isRecurringBookingFrequency(effectiveFreq);
     const businessNow = getBusinessTimeParts(now);
-    const nextMorningAfterAppt = addDaysToIsoDate(tokenPayload.date, 1);
+
+    let targetDate = tokenPayload.date;
+    if (
+      parsed.targetDate !== undefined &&
+      parsed.targetDate !== null &&
+      String(parsed.targetDate).trim() !== ''
+    ) {
+      const candidateDate = String(parsed.targetDate).trim();
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(candidateDate) ||
+        !isRecurringOccurrenceDate(tokenPayload.date, effectiveFreq, candidateDate)
+      ) {
+        return {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'INVALID_TARGET_DATE',
+            message: 'Selected date is not a valid occurrence of this appointment.'
+          }
+        };
+      }
+      targetDate = candidateDate;
+    } else if (isRecurringBooking && businessNow.isoDate > tokenPayload.date) {
+      const nextOccurrences = computeUpcomingRecurringDates(
+        tokenPayload.date,
+        effectiveFreq,
+        businessNow.isoDate,
+        1
+      );
+      if (nextOccurrences.length > 0) {
+        targetDate = nextOccurrences[0];
+      }
+    }
+
+    const nextMorningAfterAppt = addDaysToIsoDate(targetDate, 1);
     const isDuringPostMidnightOvernight =
       tokenPayload.endMin > 1440 &&
       businessNow.isoDate === nextMorningAfterAppt &&
       businessNow.totalMinutes <= tokenPayload.endMin - 1440;
 
-    if (businessNow.isoDate > tokenPayload.date && !isDuringPostMidnightOvernight) {
+    if (businessNow.isoDate > targetDate && !isDuringPostMidnightOvernight) {
       return {
         status: 400,
         headers: { 'Cache-Control': 'no-store' },
@@ -4467,7 +4665,7 @@ export function createIntakeService({
     if (mode === 'release_all' || mode === 'cancel_series') {
       actualFinishMinutes = tokenPayload.startMin;
       earlyEndMinutes = tokenPayload.startMin;
-      if (businessNow.isoDate === tokenPayload.date && !isOvernightSlot) {
+      if (businessNow.isoDate === targetDate && !isOvernightSlot) {
         const releaseBufferEnd = effectiveNowMinutes + FINISH_EARLY_BUFFER_MINUTES;
         nextBookableStartMinutes = Math.max(
           tokenPayload.startMin,
@@ -4506,7 +4704,7 @@ export function createIntakeService({
         earlyEndMinutes = Math.min(tokenPayload.endMin, nextBookableStartMinutes);
       }
     } else if (
-      (!isDuringPostMidnightOvernight && businessNow.isoDate < tokenPayload.date) ||
+      (!isDuringPostMidnightOvernight && businessNow.isoDate < targetDate) ||
       effectiveNowMinutes <= tokenPayload.startMin
     ) {
       // Marked complete / released before appointment start time (this date only — never cancels recurring series)
@@ -4530,41 +4728,93 @@ export function createIntakeService({
     }
 
     const releaseAll = cancelSeries || earlyEndMinutes <= tokenPayload.startMin;
+    const clearSingleDay = Boolean(releaseAll && !cancelSeries);
 
-    // 1. Update local in-memory booking hold (preserve future recurring occurrences unless cancelSeries is true)
+    // 1. Confirm Google Apps Script Calendar Bridge sync FIRST before mutating local holds
+    //    so a remote failure or outdated script never leaves local availability out-of-sync.
+    let calendarSynced = false;
+    const actionTransport = calendarActionTransport || defaultCalendarActionTransport;
+    const requiresRemoteWebhookConfirm =
+      !calendarActionTransport && Boolean(process.env.EMAIL_WEBHOOK_URL);
+    try {
+      const webhookPayload = {
+        action: 'finishEarly',
+        referenceCode: tokenPayload.ref,
+        date: targetDate,
+        slotId: tokenPayload.slotId,
+        startMinutes: tokenPayload.startMin,
+        scheduledEndMinutes: tokenPayload.endMin,
+        actualFinishMinutes,
+        bufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
+        nextBookableStartMinutes,
+        earlyEndMinutes,
+        releaseAll,
+        clearSingleDay,
+        cancelSeries,
+        startIso: getCentralIsoForDateAndMinutes(targetDate, tokenPayload.startMin),
+        earlyEndIso: getCentralIsoForDateAndMinutes(
+          targetDate,
+          releaseAll ? tokenPayload.startMin : earlyEndMinutes
+        )
+      };
+      const webhookRes = await actionTransport(webhookPayload);
+      calendarSynced = Boolean(webhookRes && webhookRes.delivered);
+      if (requiresRemoteWebhookConfirm && !calendarSynced) {
+        throw new Error('Calendar sync webhook did not confirm delivery.');
+      }
+      lastRemoteSyncAtMs = 0; // Invalidate availability sync cache after confirmed schedule change
+    } catch (err) {
+      const errDetail = String(err && err.message ? err.message : '');
+      const isOutdatedScript = /outdated deployment|pre-v9|Manage deployments/i.test(errDetail);
+      const isNotFound = /did not find a matching Google Calendar event/i.test(errDetail);
+      return {
+        status: 502,
+        headers: { 'Cache-Control': 'no-store' },
+        body: {
+          success: false,
+          code: isOutdatedScript
+            ? 'OUTDATED_CALENDAR_SCRIPT'
+            : isNotFound
+              ? 'CALENDAR_EVENT_NOT_FOUND'
+              : 'CALENDAR_SYNC_FAILED',
+          message: isOutdatedScript
+            ? 'Your Google Apps Script Web App is still running an older deployment version. In script.google.com, open Deploy → Manage deployments → Edit (pencil icon) → Version: New version → Deploy.'
+            : isNotFound
+              ? `No matching event for ${tokenPayload.ref} was found on Google Calendar for ${formatReadableDate(targetDate)}.`
+              : 'Could not reach Google Calendar sync webhook. Local website availability was kept unchanged — please try again or update the event directly in Google Calendar.'
+        }
+      };
+    }
+
+    // 2. Update local in-memory booking hold (preserve future recurring occurrences unless cancelSeries is true)
     const existingLocal = localBookings.get(tokenPayload.ref);
     if (existingLocal) {
-      const localFreq = String(existingLocal.frequency || '').toLowerCase();
-      const isRecurringLocal = Boolean(
-        localFreq &&
-          localFreq !== 'onetime' &&
-          localFreq !== 'overnight' &&
-          localFreq !== 'turnover'
-      );
+      const localFreq = String(existingLocal.frequency || effectiveFreq || '').toLowerCase();
+      const isRecurringLocal = isRecurringBookingFrequency(localFreq);
       if (cancelSeries) {
         localBookings.delete(tokenPayload.ref);
       } else if (releaseAll) {
         if (isRecurringLocal) {
           if (!existingLocal.skippedDates) existingLocal.skippedDates = new Set();
-          existingLocal.skippedDates.add(tokenPayload.date);
-          if (existingLocal.dateEndOverrides) existingLocal.dateEndOverrides.delete(tokenPayload.date);
+          existingLocal.skippedDates.add(targetDate);
+          if (existingLocal.dateEndOverrides) existingLocal.dateEndOverrides.delete(targetDate);
         } else {
           localBookings.delete(tokenPayload.ref);
         }
       } else {
         if (!existingLocal.dateEndOverrides) existingLocal.dateEndOverrides = new Map();
-        existingLocal.dateEndOverrides.set(tokenPayload.date, earlyEndMinutes);
+        existingLocal.dateEndOverrides.set(targetDate, earlyEndMinutes);
       }
     }
 
-    // 1b. Track Finish-Early 30-min buffer opening so same-day slots starting >= nextBookableStartMinutes
+    // 2b. Track Finish-Early 30-min buffer opening so same-day slots starting >= nextBookableStartMinutes
     //     immediately re-open with the 30-min owner heads-up rule instead of the cold 2-hr cutoff.
     if (!isOvernightSlot) {
-      if (releaseAll && businessNow.isoDate < tokenPayload.date) {
-        earlyReleaseOpenings.delete(tokenPayload.date);
-      } else if (businessNow.isoDate === tokenPayload.date || nextBookableStartMinutes < tokenPayload.endMin) {
-        earlyReleaseOpenings.set(tokenPayload.date, {
-          date: tokenPayload.date,
+      if (releaseAll && businessNow.isoDate < targetDate) {
+        earlyReleaseOpenings.delete(targetDate);
+      } else if (businessNow.isoDate === targetDate || nextBookableStartMinutes < tokenPayload.endMin) {
+        earlyReleaseOpenings.set(targetDate, {
+          date: targetDate,
           releasedByRef: tokenPayload.ref,
           actualFinishMinutes,
           bufferEndMinutes: actualFinishMinutes + FINISH_EARLY_BUFFER_MINUTES,
@@ -4575,10 +4825,17 @@ export function createIntakeService({
       }
     }
 
-    // 2. Update any matching remoteBusyIntervals cached in this instance for this exact date
+    // 3. Update any matching remoteBusyIntervals cached in this instance for this exact date (or all future dates if cancelSeries)
     remoteBusyIntervals = remoteBusyIntervals
       .map((item) => {
-        if (item.date !== tokenPayload.date) return item;
+        if (cancelSeries) {
+          if (!isRecurringOccurrenceDate(tokenPayload.date, effectiveFreq, item.date)) return item;
+          if (!intervalsOverlap(tokenPayload.startMin, tokenPayload.endMin, item.startMinutes, item.endMinutes)) {
+            return item;
+          }
+          return null;
+        }
+        if (item.date !== targetDate) return item;
         if (!intervalsOverlap(tokenPayload.startMin, tokenPayload.endMin, item.startMinutes, item.endMinutes)) {
           return item;
         }
@@ -4591,48 +4848,10 @@ export function createIntakeService({
       })
       .filter(Boolean);
 
-    // 3. Notify Google Apps Script Calendar Bridge to shorten/delete ONLY this exact date (or full series if cancelSeries)
-    let calendarSynced = false;
-    const actionTransport = calendarActionTransport || defaultCalendarActionTransport;
-    try {
-      const webhookPayload = {
-        action: 'finishEarly',
-        referenceCode: tokenPayload.ref,
-        date: tokenPayload.date,
-        slotId: tokenPayload.slotId,
-        startMinutes: tokenPayload.startMin,
-        scheduledEndMinutes: tokenPayload.endMin,
-        actualFinishMinutes,
-        bufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
-        nextBookableStartMinutes,
-        earlyEndMinutes,
-        releaseAll,
-        cancelSeries,
-        startIso: getCentralIsoForDateAndMinutes(tokenPayload.date, tokenPayload.startMin),
-        earlyEndIso: getCentralIsoForDateAndMinutes(
-          tokenPayload.date,
-          releaseAll ? tokenPayload.startMin : earlyEndMinutes
-        )
-      };
-      const webhookRes = await actionTransport(webhookPayload);
-      calendarSynced = Boolean(webhookRes && webhookRes.delivered);
-      lastRemoteSyncAtMs = 0; // Invalidate availability sync cache after schedule change
-    } catch {
-      return {
-        status: 502,
-        headers: { 'Cache-Control': 'no-store' },
-        body: {
-          success: false,
-          code: 'CALENDAR_SYNC_FAILED',
-          message: 'Could not reach Google Calendar sync webhook. Please update the event directly in Google Calendar.'
-        }
-      };
-    }
-
     // Determine which arrival windows on that date are now open (including dynamic 3-hr early openings)
-    const updatedDayBusy = getEffectiveBusyIntervals().filter((i) => i.date === tokenPayload.date);
+    const updatedDayBusy = getEffectiveBusyIntervals().filter((i) => i.date === targetDate);
     const dynamicWindowsNow = !isOvernightSlot
-      ? getDynamicEarlyWindowsForDate(tokenPayload.date, updatedDayBusy, businessNow)
+      ? getDynamicEarlyWindowsForDate(targetDate, updatedDayBusy, businessNow)
       : [];
     const relevantWindows = isOvernightSlot
       ? OVERNIGHT_ARRIVAL_WINDOWS
@@ -4647,7 +4866,7 @@ export function createIntakeService({
         ) {
           return false;
         }
-        if (tokenPayload.date === businessNow.isoDate) {
+        if (targetDate === businessNow.isoDate) {
           const leadReq =
             !isOvernightSlot && win.startMinutes >= nextBookableStartMinutes
               ? FINISH_EARLY_BUFFER_MINUTES
@@ -4683,8 +4902,8 @@ export function createIntakeService({
         success: true,
         code: cancelSeries ? 'SERIES_CANCELED' : releaseAll ? 'WINDOW_RELEASED' : 'FINISHED_EARLY',
         referenceCode: tokenPayload.ref,
-        date: tokenPayload.date,
-        dateFormatted: formatReadableDate(tokenPayload.date),
+        date: targetDate,
+        dateFormatted: formatReadableDate(targetDate),
         actualFinishMinutes,
         actualFinishLabel,
         bufferMinutes: FINISH_EARLY_BUFFER_MINUTES,
@@ -4693,14 +4912,15 @@ export function createIntakeService({
         earlyEndMinutes,
         earlyEndLabel,
         releaseAll,
+        clearSingleDay,
         cancelSeries,
         calendarSynced,
         openWindowsNow,
         message: cancelSeries
-          ? `Entire recurring series (starting ${formatReadableDate(tokenPayload.date)} and all future dates) has been canceled and removed from the schedule. Open windows on ${formatReadableDate(tokenPayload.date)} now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
+          ? `Entire recurring series (starting ${formatReadableDate(tokenPayload.date)} and all future dates) has been canceled and removed from the schedule. Open windows on ${formatReadableDate(targetDate)} now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
           : releaseAll
-            ? `Cleared ${formatReadableDate(tokenPayload.date)} only — all future recurring dates remain intact. Open windows on this date now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
-            : `Marked finished at ${actualFinishLabel} (+${FINISH_EARLY_BUFFER_MINUTES}-min heads-up buffer → next open start ${nextBookableStartLabel}) on ${formatReadableDate(tokenPayload.date)} only (future recurring dates unchanged). Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None (remaining slots still overlap)'}.`
+            ? `Cleared ${formatReadableDate(targetDate)} only — all future recurring dates remain intact. Open windows on this date now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None'}.`
+            : `Marked finished at ${actualFinishLabel} (+${FINISH_EARLY_BUFFER_MINUTES}-min heads-up buffer → next open start ${nextBookableStartLabel}) on ${formatReadableDate(targetDate)} only (future recurring dates unchanged). Open windows now: ${openWindowsNow.length > 0 ? openWindowsNow.join(', ') : 'None (remaining slots still overlap)'}.`
       }
     };
   }

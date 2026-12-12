@@ -173,7 +173,7 @@
    * Submits an owner Finish-Early action (two-step confirmation) to shorten or release
    * an active cleaning calendar block on the server and synced Google Calendar.
    */
-  async function confirmFinishEarly(token, mode, customEndMinutes = null) {
+  async function confirmFinishEarly(token, mode, customEndMinutes = null, targetDate = '') {
     if (!token || typeof token !== 'string' || typeof fetch !== 'function') {
       return Object.freeze({
         success: false,
@@ -196,6 +196,9 @@
     };
     if (cleanMode === 'custom' && Number.isInteger(Number(customEndMinutes))) {
       requestBody.customEndMinutes = Number(customEndMinutes);
+    }
+    if (typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate.trim())) {
+      requestBody.targetDate = targetDate.trim();
     }
 
     try {
