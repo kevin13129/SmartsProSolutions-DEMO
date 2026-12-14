@@ -1142,6 +1142,59 @@
     return Boolean(info && info.isWithin24Hours);
   }
 
+  function isConfirmedBookingSessionExpired(confirmed) {
+    if (!confirmed) return false;
+    if (confirmed.serverSessionExpired) return true;
+    const expMs = Number(confirmed.editSessionExpiresAtMs);
+    return Number.isFinite(expMs) && expMs > 0 && Date.now() >= expMs;
+  }
+
+  function isConfirmedBookingEditLocked(confirmed) {
+    if (!confirmed) return false;
+    if (confirmed.serverBookingCanceled) return true;
+    if (isConfirmedBookingSessionExpired(confirmed)) return true;
+    return isConfirmedBookingWithin24Hours(confirmed);
+  }
+
+  function checkConfirmedBookingStillOnSchedule(availData) {
+    const confirmed = schedulerState.confirmedSubmission;
+    if (
+      !confirmed ||
+      confirmed.statusType === 'warning' ||
+      confirmed.serverBookingCanceled ||
+      !availData ||
+      !availData.scheduleAuthoritative
+    ) {
+      return;
+    }
+    const prefDate = confirmed.appointment?.preferredDate || '';
+    const todayIso = availData.todayDate || '';
+    const maxIso = availData.maxAdvanceDate || '';
+    if (!prefDate || !todayIso || !maxIso || prefDate < todayIso || prefDate > maxIso) {
+      return;
+    }
+    const startMin = Number(confirmed.confirmedStartMinutes);
+    const endMin = Number(confirmed.confirmedEndMinutes);
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
+      return;
+    }
+    const intervals = Array.isArray(availData.busyIntervals) ? availData.busyIntervals : [];
+    const hasOverlap = intervals.some(
+      (ev) =>
+        ev &&
+        ev.date === prefDate &&
+        Number(ev.startMinutes) < endMin &&
+        startMin < Number(ev.endMinutes)
+    );
+    if (!hasOverlap) {
+      confirmed.serverBookingCanceled = true;
+      confirmed.updateToken = '';
+      if (schedulerState.viewMode === 'editing' || schedulerState.viewMode === 'confirmed') {
+        enterConfirmedView();
+      }
+    }
+  }
+
   function syncContactFieldsLockState(isLockedEdit) {
     const refs = schedulerState.refs;
     const confirmedCust = schedulerState.confirmedSubmission?.customer;
@@ -1520,24 +1573,42 @@
     refs.confirmationSection.replaceChildren();
 
     // 1. Confirmation Header Banner
+    const isBookingCanceled = Boolean(confirmed.serverBookingCanceled);
+    const isSessionExpired = !isBookingCanceled && isConfirmedBookingSessionExpired(confirmed);
     const topBadge = createEl(
       'div',
-      `intake-confirmation-banner ${confirmed.statusType === 'warning' ? 'is-warning' : 'is-success'}`
+      `intake-confirmation-banner ${
+        confirmed.statusType === 'warning' || isBookingCanceled ? 'is-warning' : 'is-success'
+      }`
     );
     const isWarningFallback = confirmed.statusType === 'warning';
-    const hasVerifiedUpdateToken = Boolean(confirmed.updateToken);
+    const hasVerifiedUpdateToken = Boolean(confirmed.updateToken) && !isBookingCanceled;
     const updateNum = confirmed.updateCount || 1;
     const kicker = createEl(
       'span',
       'intake-confirmation-kicker',
-      isWarningFallback
-        ? 'ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE'
-        : confirmed.isUpdated
-          ? `UPDATED APPOINTMENT CONFIRMED (#${updateNum}) • TIME BLOCK LOCKED`
-          : 'APPOINTMENT CONFIRMED • TIME BLOCK LOCKED'
+      isBookingCanceled
+        ? 'APPOINTMENT CANCELED • ONLINE EDITS DISABLED'
+        : isWarningFallback
+          ? 'ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE'
+          : confirmed.isUpdated
+            ? `UPDATED APPOINTMENT CONFIRMED (#${updateNum}) • TIME BLOCK LOCKED`
+            : 'APPOINTMENT CONFIRMED • TIME BLOCK LOCKED'
     );
-    const heading = createEl('h4', 'intake-confirmation-title', confirmed.headingText);
-    const subcopy = createEl('p', 'intake-confirmation-copy', confirmed.detailText);
+    const heading = createEl(
+      'h4',
+      'intake-confirmation-title',
+      isBookingCanceled
+        ? `Appointment No Longer Active (Ref: ${confirmed.referenceCode || 'Canceled'})`
+        : confirmed.headingText
+    );
+    const subcopy = createEl(
+      'p',
+      'intake-confirmation-copy',
+      isBookingCanceled
+        ? 'This appointment was canceled or removed from our schedule and can no longer be edited. Start a new estimate request below or call (318) 564-4360.'
+        : confirmed.detailText
+    );
     topBadge.append(kicker, heading, subcopy);
 
     // 2. Submitted Request Details Card
@@ -1693,25 +1764,57 @@
       overnightConfirmNotice.id = 'confirmed-overnight-banner';
     }
 
-    // 3. Edit / Next-Step Explanation Callout (with 24-hour cutoff check)
-    const isCutoffLocked = !isWarningFallback && isConfirmedBookingWithin24Hours(confirmed);
+    // 3. Edit / Next-Step Explanation Callout (with cancellation, 2-hour session timeout & 24-hour cutoff checks)
+    const isCutoffLocked = !isWarningFallback && !isBookingCanceled && isConfirmedBookingWithin24Hours(confirmed);
+    const isEditLocked = isBookingCanceled || isSessionExpired || isCutoffLocked;
     const editHint = createEl(
       'p',
-      `intake-confirmation-edit-hint${isCutoffLocked ? ' is-cutoff-locked' : ''}`,
-      isWarningFallback
-        ? 'Email dispatch did not finish. Click below to open a pre-filled email to smartsprosolutions@gmail.com or call (318) 564-4360.'
-        : isCutoffLocked
-          ? 'Online changes lock 24 hours before arrival. Call (318) 564-4360 for last-minute changes. A 50% deposit is required in person.'
-          : isCommercial
-            ? 'Your walkthrough time is locked. The owner will settle your custom quote with you at the walkthrough (50% deposit required in person once finalized). Need to add facility notes? Click Edit Request up to 24 hours ahead (call (318) 564-4360 to reschedule).'
-            : 'Your time, base service, and home size are locked (50% deposit required in person). Need to add extra items or notes? Click Edit Request up to 24 hours ahead (call (318) 564-4360 for removals or rescheduling).'
+      `intake-confirmation-edit-hint${isEditLocked ? ' is-cutoff-locked' : ''}`,
+      isBookingCanceled
+        ? 'Online edits are locked because this appointment was removed from the schedule. Click Start New Estimate Request below or call (318) 564-4360 to book a new time.'
+        : isWarningFallback
+          ? 'Email dispatch did not finish. Click below to open a pre-filled email to smartsprosolutions@gmail.com or call (318) 564-4360.'
+          : isCutoffLocked
+            ? 'Online changes lock 24 hours before arrival. Call (318) 564-4360 for last-minute changes. A 50% deposit is required in person.'
+            : isSessionExpired
+              ? 'Your 2-hour post-booking online edit session has closed for security. Please call (318) 564-4360 if you need to add items or notes. A 50% deposit is required in person.'
+              : isCommercial
+                ? 'Your walkthrough time is locked. The owner will settle your custom quote with you at the walkthrough (50% deposit required in person once finalized). Need to add facility notes? Click Edit Request within 2 hours of booking and at least 24 hours ahead (call (318) 564-4360 to reschedule).'
+                : 'Your time, base service, and home size are locked (50% deposit required in person). Need to add extra items or notes? Click Edit Request within 2 hours of booking and at least 24 hours ahead (call (318) 564-4360 for removals or rescheduling).'
     );
 
     // 4. Action Buttons Row
     const actionsRow = createEl('div', 'intake-confirmation-actions');
 
-    if (!isWarningFallback || hasVerifiedUpdateToken) {
-      if (!isCutoffLocked) {
+    const resetToFreshBookingView = () => {
+      schedulerState.confirmedSubmission = null;
+      schedulerState.viewMode = 'initial';
+      syncContactFieldsLockState(false);
+      if (refs.confirmationSection) refs.confirmationSection.classList.add('is-hidden');
+      if (refs.editAdjusterSection) refs.editAdjusterSection.classList.add('is-hidden');
+      if (refs.calSection) refs.calSection.classList.remove('is-hidden');
+      if (refs.intakeSection) refs.intakeSection.classList.remove('is-hidden');
+      if (refs.statusBanner) refs.statusBanner.classList.add('is-hidden');
+      if (refs.intakeTitle) {
+        refs.intakeTitle.textContent = '2. Your Contact Information';
+      }
+      loadCalendarSchedule(false);
+      renderCalendarUI();
+      updateSubmitButtonLockState();
+    };
+
+    if (isBookingCanceled) {
+      const freshBtn = createEl(
+        'button',
+        'btn btn-primary intake-edit-request-btn',
+        'Start New Estimate Request'
+      );
+      freshBtn.type = 'button';
+      freshBtn.id = 'btn-start-fresh-request';
+      freshBtn.addEventListener('click', resetToFreshBookingView);
+      actionsRow.append(freshBtn);
+    } else if (!isWarningFallback || hasVerifiedUpdateToken) {
+      if (!isEditLocked && hasVerifiedUpdateToken) {
         const editBtn = createEl(
           'button',
           'btn btn-primary intake-edit-request-btn',
@@ -1730,25 +1833,11 @@
       );
       retryBtn.type = 'button';
       retryBtn.id = 'btn-retry-dispatch-request';
-      retryBtn.addEventListener('click', () => {
-        schedulerState.confirmedSubmission = null;
-        schedulerState.viewMode = 'initial';
-        syncContactFieldsLockState(false);
-        if (refs.confirmationSection) refs.confirmationSection.classList.add('is-hidden');
-        if (refs.editAdjusterSection) refs.editAdjusterSection.classList.add('is-hidden');
-        if (refs.calSection) refs.calSection.classList.remove('is-hidden');
-        if (refs.intakeSection) refs.intakeSection.classList.remove('is-hidden');
-        if (refs.statusBanner) refs.statusBanner.classList.add('is-hidden');
-        if (refs.intakeTitle) {
-          refs.intakeTitle.textContent = '2. Your Contact Information';
-        }
-        renderCalendarUI();
-        updateSubmitButtonLockState();
-      });
+      retryBtn.addEventListener('click', resetToFreshBookingView);
       actionsRow.append(retryBtn);
     }
 
-    if (confirmed.fallbackMailtoUrl) {
+    if (confirmed.fallbackMailtoUrl && !isBookingCanceled) {
       const mailLink = createEl(
         'a',
         'btn btn-outline btn-sm',
@@ -1758,7 +1847,7 @@
       actionsRow.append(mailLink);
     }
 
-    if (confirmed.icsContent) {
+    if (confirmed.icsContent && !isBookingCanceled) {
       const icsBtn = createEl(
         'button',
         'btn btn-outline btn-sm',
@@ -1797,11 +1886,16 @@
    */
   function enterEditRequestView() {
     const refs = schedulerState.refs;
-    if (isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)) {
+    if (
+      !schedulerState.confirmedSubmission ||
+      !schedulerState.confirmedSubmission.updateToken ||
+      isConfirmedBookingEditLocked(schedulerState.confirmedSubmission)
+    ) {
       enterConfirmedView();
       return;
     }
     schedulerState.viewMode = 'editing';
+    loadCalendarSchedule(false);
 
     if (schedulerState.confirmedSubmission?.appointment) {
       schedulerState.selectedDate = schedulerState.confirmedSubmission.appointment.preferredDate;
@@ -3280,6 +3374,7 @@
           schedulerState.upcomingBookings = response.data.upcomingBookings || [];
           schedulerState.busyIntervals = response.data.busyIntervals || [];
           schedulerState.liveCalendarSyncConfigured = Boolean(response.data.liveCalendarSyncConfigured);
+          checkConfirmedBookingStillOnSchedule(response.data);
           renderCalendarUI();
           if (refreshBtn && isManualRefresh) {
             refreshBtn.textContent = 'Updated ✓';
@@ -3322,18 +3417,14 @@
         return;
       }
       if (
-        schedulerState.viewMode === 'editing' &&
+        (schedulerState.viewMode === 'editing' || schedulerState.viewMode === 'confirmed') &&
         schedulerState.confirmedSubmission &&
-        isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+        isConfirmedBookingEditLocked(schedulerState.confirmedSubmission)
       ) {
         enterConfirmedView();
         return;
       }
-      if (
-        schedulerState.isSubmitting ||
-        schedulerState.isRefreshingCalendar ||
-        schedulerState.viewMode === 'confirmed'
-      ) {
+      if (schedulerState.isSubmitting || schedulerState.isRefreshingCalendar) {
         return;
       }
       loadCalendarSchedule(false);
@@ -3419,7 +3510,8 @@
     // Guard against cached/stale tabs left open in Edit Mode after crossing the 24-hour cutoff
     if (
       schedulerState.confirmedSubmission &&
-      isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+      (!schedulerState.confirmedSubmission.updateToken ||
+        isConfirmedBookingEditLocked(schedulerState.confirmedSubmission))
     ) {
       enterConfirmedView();
       return;
@@ -3612,6 +3704,8 @@
           statusType: 'success',
           referenceCode: result.referenceCode || '',
           updateToken: result.updateToken || schedulerState.confirmedSubmission?.updateToken || '',
+          editSessionExpiresAtMs:
+            Number(result.editSessionExpiresAtMs) || Date.now() + 2 * 60 * 60 * 1000,
           confirmedStartMinutes: result?.appointment?.startMinutes,
           confirmedEndMinutes: result?.appointment?.endMinutes,
           headingText: confirmedIsUpdated
@@ -3668,10 +3762,25 @@
         };
         enterConfirmedView();
       } else {
-        if (result && result.code === 'EDIT_WINDOW_CLOSED_24H' && schedulerState.confirmedSubmission) {
-          schedulerState.confirmedSubmission.serverCutoffLocked = true;
-          enterConfirmedView();
-          return;
+        if (result && schedulerState.confirmedSubmission) {
+          if (result.code === 'BOOKING_CANCELED') {
+            schedulerState.confirmedSubmission.serverBookingCanceled = true;
+            schedulerState.confirmedSubmission.updateToken = '';
+            await loadCalendarSchedule(false);
+            enterConfirmedView();
+            return;
+          }
+          if (result.code === 'EDIT_SESSION_EXPIRED' || result.code === 'TOKEN_EXPIRED') {
+            schedulerState.confirmedSubmission.serverSessionExpired = true;
+            schedulerState.confirmedSubmission.updateToken = '';
+            enterConfirmedView();
+            return;
+          }
+          if (result.code === 'EDIT_WINDOW_CLOSED_24H') {
+            schedulerState.confirmedSubmission.serverCutoffLocked = true;
+            enterConfirmedView();
+            return;
+          }
         }
         showIntakeStatus(
           'error',
@@ -3705,7 +3814,8 @@
       const currentKey = computeCurrentSnapshotKey();
       if (
         currentKey === schedulerState.confirmedSubmission.snapshotKey ||
-        isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+        !schedulerState.confirmedSubmission.updateToken ||
+        isConfirmedBookingEditLocked(schedulerState.confirmedSubmission)
       ) {
         enterConfirmedView();
       } else {
@@ -3817,12 +3927,15 @@
     });
 
     const enforceCutoffLockOnTabResume = () => {
+      if (!schedulerState.confirmedSubmission) return;
       if (
-        schedulerState.viewMode === 'editing' &&
-        schedulerState.confirmedSubmission &&
-        isConfirmedBookingWithin24Hours(schedulerState.confirmedSubmission)
+        (schedulerState.viewMode === 'editing' || schedulerState.viewMode === 'confirmed') &&
+        isConfirmedBookingEditLocked(schedulerState.confirmedSubmission)
       ) {
         enterConfirmedView();
+      }
+      if (modalOverlay && modalOverlay.classList.contains('open')) {
+        loadCalendarSchedule(false);
       }
     };
     window.addEventListener('focus', enforceCutoffLockOnTabResume);

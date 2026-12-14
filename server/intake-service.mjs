@@ -2738,7 +2738,9 @@ async function assertWebhookJsonSuccess(
       throw new Error(`${label} returned an unexpected non-JSON response`);
     }
     if (parsed && (parsed.ok === false || parsed.error)) {
-      throw new Error(`${label} reported an error: ${parsed.error || 'execution failed'}`);
+      const err = new Error(`${label} reported an error: ${parsed.error || 'execution failed'}`);
+      err.webhookCode = typeof parsed.code === 'string' ? parsed.code : '';
+      throw err;
     }
     if (parsed && parsed.ownerEmailSent === false) {
       throw new Error(
@@ -3064,6 +3066,8 @@ function computeUpcomingRecurringDates(anchorIso, freq, fromIso, maxCount = 12) 
   return results;
 }
 
+export const UPDATE_TOKEN_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2-hour post-confirmation online self-edit window
+
 /**
  * Creates an isolated instance of the Smarts Pro Intake & Calendar Service.
  */
@@ -3074,9 +3078,14 @@ export function createIntakeService({
   rateLimitMax = 5,
   rateLimitWindowMs = 10 * 60 * 1000,
   finishEarlyOwnerRateLimitMax = null,
+  updateTokenSessionTtlMs = UPDATE_TOKEN_SESSION_TTL_MS,
   nowFn = () => new Date(),
   finishEarlySecret = ''
 } = {}) {
+  const effectiveUpdateSessionTtlMs =
+    Number.isFinite(Number(updateTokenSessionTtlMs)) && Number(updateTokenSessionTtlMs) >= 60_000
+      ? Number(updateTokenSessionTtlMs)
+      : UPDATE_TOKEN_SESSION_TTL_MS;
   function resolveFinishEarlyOwnerRateLimitMax() {
     if (Number.isInteger(finishEarlyOwnerRateLimitMax) && finishEarlyOwnerRateLimitMax >= 1) {
       return finishEarlyOwnerRateLimitMax;
@@ -3088,6 +3097,7 @@ export function createIntakeService({
     return FINISH_EARLY_OWNER_RATE_LIMIT_MAX;
   }
   const localBookings = new Map(); // referenceCode -> { referenceCode, date, slotId, startMinutes, endMinutes, serviceLabel, customerEmailHash, syncedRemotely }
+  const canceledBookings = new Map(); // referenceCode -> { canceledAtMs, cancelSeries, clearedDates: Set }
   const earlyReleaseOpenings = new Map(); // isoDate -> { date, releasedByRef, actualFinishMinutes, bufferEndMinutes, nextBookableStartMinutes, isOvernight, recordedAtMs }
   let remoteBusyIntervals = []; // [{ date, startMinutes, endMinutes, serviceLabel }]
   let remoteSyncActive = false;
@@ -3563,6 +3573,8 @@ export function createIntakeService({
       paymentPolicy: '50% Deposit Required In Person (No Online Payment) • Estimate Sent to Owner Email',
       intakeConfigured: transportConfigured,
       liveCalendarSyncConfigured: Boolean(process.env.EMAIL_WEBHOOK_URL),
+      remoteCalendarSynced: Boolean(remoteSyncActive),
+      scheduleAuthoritative: Boolean(remoteSyncActive || !process.env.EMAIL_WEBHOOK_URL),
       arrivalWindows: ARRIVAL_WINDOWS,
       overnightWindows: OVERNIGHT_ARRIVAL_WINDOWS,
       busyIntervals: sanitizedBusyIntervals,
@@ -3593,6 +3605,19 @@ export function createIntakeService({
         const oldestKey = idempotencyStore.keys().next().value;
         if (oldestKey === undefined) break;
         idempotencyStore.delete(oldestKey);
+      }
+    }
+    if (canceledBookings.size > MAX_TRACKED_BUCKETS) {
+      const canceledTtlMs = 180 * 24 * 60 * 60 * 1000;
+      for (const [k, entry] of canceledBookings.entries()) {
+        if (!entry.canceledAtMs || nowMs - entry.canceledAtMs >= canceledTtlMs) {
+          canceledBookings.delete(k);
+        }
+      }
+      while (canceledBookings.size > MAX_TRACKED_BUCKETS) {
+        const oldestKey = canceledBookings.keys().next().value;
+        if (oldestKey === undefined) break;
+        canceledBookings.delete(oldestKey);
       }
     }
   }
@@ -3844,6 +3869,22 @@ export function createIntakeService({
         };
       }
       verifiedUpdate = updateCheck.payload;
+      const canceledEntry = canceledBookings.get(verifiedUpdate.ref);
+      if (
+        canceledEntry &&
+        (canceledEntry.cancelSeries || canceledEntry.clearedDates.has(verifiedUpdate.date))
+      ) {
+        return {
+          status: 409,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'BOOKING_CANCELED',
+            message:
+              'This appointment was canceled or removed from our schedule and can no longer be edited online. Please start a new estimate request or call (318) 564-4360.'
+          }
+        };
+      }
       const currentUpdateCount = Number.isInteger(verifiedUpdate.updateCount)
         ? verifiedUpdate.updateCount
         : 0;
@@ -3982,6 +4023,23 @@ export function createIntakeService({
         };
       }
 
+      // 2-Hour Post-Confirmation Edit Session Timeout (prevents idle open confirmation tabs from editing hours/days later)
+      if (
+        Number.isFinite(Number(verifiedUpdate.sessionExp)) &&
+        nowMs >= Number(verifiedUpdate.sessionExp)
+      ) {
+        return {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'EDIT_SESSION_EXPIRED',
+            message:
+              'Your 2-hour post-booking online edit window has closed for security. Please call (318) 564-4360 if you need to add items to your appointment.'
+          }
+        };
+      }
+
       // Locked Customer Contact Identity Check (email, phone, name cannot be swapped on edit)
       const snap = verifiedUpdate.snap;
       if (snap && typeof snap === 'object') {
@@ -4106,6 +4164,49 @@ export function createIntakeService({
 
     // 9. Duration-aware calendar interval conflict check (excluding prior self-booking when updating)
     await syncCalendarFromWebhook({ force: true });
+    if (verifiedUpdate) {
+      const trackedLocal = localBookings.get(verifiedUpdate.ref);
+      if (
+        trackedLocal &&
+        trackedLocal.skippedDates &&
+        trackedLocal.skippedDates.has(verifiedUpdate.date)
+      ) {
+        return {
+          status: 409,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'BOOKING_CANCELED',
+            message:
+              'This appointment was canceled or removed from our schedule and can no longer be edited online. Please start a new estimate request or call (318) 564-4360.'
+          }
+        };
+      }
+      if (!trackedLocal && remoteSyncActive) {
+        const stillExistsOnRemoteCalendar = remoteBusyIntervals.some(
+          (item) =>
+            item.date === verifiedUpdate.date &&
+            intervalsOverlap(
+              verifiedUpdate.startMin,
+              verifiedUpdate.endMin,
+              item.startMinutes,
+              item.endMinutes
+            )
+        );
+        if (!stillExistsOnRemoteCalendar) {
+          return {
+            status: 409,
+            headers: { 'Cache-Control': 'no-store' },
+            body: {
+              success: false,
+              code: 'BOOKING_CANCELED',
+              message:
+                'This appointment was canceled or removed from our schedule and can no longer be edited online. Please start a new estimate request or call (318) 564-4360.'
+            }
+          };
+        }
+      }
+    }
     const requesterEmailHash = createHash('sha256')
       .update(record.customer.email, 'utf8')
       .digest('hex');
@@ -4177,7 +4278,30 @@ export function createIntakeService({
     let deliveryResult;
     try {
       deliveryResult = await activeTransport(emailPackage, record, referenceCode);
-    } catch {
+    } catch (err) {
+      const errCode = String((err && err.webhookCode) || '');
+      const errMsg = String((err && err.message) || '');
+      if (
+        verifiedUpdate &&
+        (errCode === 'BOOKING_CANCELED_OR_REMOVED' || /BOOKING_CANCELED_OR_REMOVED/i.test(errMsg))
+      ) {
+        localBookings.delete(referenceCode);
+        canceledBookings.set(referenceCode, {
+          canceledAtMs: nowMs,
+          cancelSeries: true,
+          clearedDates: new Set([record.appointment.preferredDate])
+        });
+        return {
+          status: 409,
+          headers: { 'Cache-Control': 'no-store' },
+          body: {
+            success: false,
+            code: 'BOOKING_CANCELED',
+            message:
+              'This appointment was canceled or removed from our schedule and can no longer be edited online. Please start a new estimate request or call (318) 564-4360.'
+          }
+        };
+      }
       return {
         status: 502,
         headers: { 'Cache-Control': 'no-store' },
@@ -4261,6 +4385,8 @@ export function createIntakeService({
     });
     lastRemoteSyncAtMs = 0; // Invalidate cached availability after verified booking/edit
 
+    const apptStartExpMs = Date.parse(record.appointment.startIso);
+    const editSessionExpiresAtMs = nowMs + effectiveUpdateSessionTtlMs;
     const updateToken = createBookingUpdateToken(
       {
         v: 1,
@@ -4272,7 +4398,10 @@ export function createIntakeService({
         updateCount: record.updateCount || 0,
         prevTotal: record.calculation.grandTotal,
         snap: buildUpdateTokenSnapshot(record),
-        exp: Date.parse(`${record.appointment.preferredDate}T23:59:59Z`) + 2 * 24 * 60 * 60 * 1000
+        sessionExp: editSessionExpiresAtMs,
+        exp: Number.isFinite(apptStartExpMs)
+          ? apptStartExpMs
+          : Date.parse(`${record.appointment.preferredDate}T23:59:59Z`)
       },
       resolveEffectiveSecret()
     );
@@ -4284,6 +4413,7 @@ export function createIntakeService({
       isUpdated: Boolean(verifiedUpdate),
       updateCount: record.updateCount || 0,
       updateToken,
+      editSessionExpiresAtMs,
       message: verifiedUpdate
         ? `Updated appointment receipt (#${record.updateCount || 1}, Ref: ${referenceCode}) and ${record.appointment.preferredDateFormatted} (${record.appointment.preferredWindowShort}) schedule have been emailed to Smarts Pro Solutions and your email address.`
         : isOvernightBooking
@@ -4786,7 +4916,18 @@ export function createIntakeService({
       };
     }
 
-    // 2. Update local in-memory booking hold (preserve future recurring occurrences unless cancelSeries is true)
+    // 2. Record cancellation tombstone & update local in-memory booking hold (preserve future recurring occurrences unless cancelSeries is true)
+    if (cancelSeries || releaseAll) {
+      pruneExpiredState(nowMs);
+      const prevCanceled = canceledBookings.get(tokenPayload.ref);
+      const clearedDates = prevCanceled ? new Set(prevCanceled.clearedDates) : new Set();
+      clearedDates.add(targetDate);
+      canceledBookings.set(tokenPayload.ref, {
+        canceledAtMs: nowMs,
+        cancelSeries: Boolean(cancelSeries || prevCanceled?.cancelSeries || !isRecurringBooking),
+        clearedDates
+      });
+    }
     const existingLocal = localBookings.get(tokenPayload.ref);
     if (existingLocal) {
       const localFreq = String(existingLocal.frequency || effectiveFreq || '').toLowerCase();

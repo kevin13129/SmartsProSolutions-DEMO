@@ -3500,6 +3500,217 @@ test('20. Legacy Apps Script v5 wire protection, webhook rollback before local m
   }
 });
 
+test('21. Canceled series or cleared day cannot be resurrected via open confirmation updateToken, and 2-hour edit session timeout holds', async () => {
+  const SECRET = 'test-no-resurrect-canceled-series-secret-32chars';
+  let activeNow = new Date('2026-11-09T15:00:00Z'); // Monday Nov 9, 9:00 AM CST
+  const sentEmails = [];
+
+  const baseReq = (email = 'customer.open.tab@example.com', date = '2026-11-12') => ({
+    customer: {
+      firstName: 'Open',
+      lastName: 'Tab',
+      phone: '(318) 555-0192',
+      email,
+      notes: ''
+    },
+    appointment: { preferredDate: date, preferredWindow: '08:00-11:00' },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      sqft: 1800,
+      additionalInfo: {
+        hasPets: 'no',
+        lastCleaned: '1-3 Months ago',
+        occupancy: 'Occupied, we live there',
+        condition: 'Average, normal use'
+      },
+      frequency: 'weekly',
+      addons: { fridge: 0, fridgeDouble: 0, oven: 0, windows: 0, pets: 0 }
+    },
+    companyWebsite: ''
+  });
+
+  // --- Part A: Same-instance cancellation tombstone blocks resurrection + 2-hour session timeout ---
+  const localService = createIntakeService({
+    nowFn: () => activeNow,
+    includeBaselineSchedule: false,
+    finishEarlySecret: SECRET,
+    mailTransport: async (pkg) => {
+      sentEmails.push(pkg);
+      return { delivered: true, provider: 'test-double' };
+    },
+    calendarActionTransport: async () => ({ delivered: true, provider: 'test-double' })
+  });
+
+  const bookedA = await localService.processEstimateRequest({
+    rawBody: JSON.stringify(baseReq()),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.50.0.1'
+  });
+  assert.equal(bookedA.status, 200);
+  assert.ok(bookedA.body.editSessionExpiresAtMs > activeNow.getTime());
+  const customerUpdateTokenA = bookedA.body.updateToken;
+  const ownerFinishTokenA = new URL(sentEmails[0].finishEarlyUrl).searchParams.get('token');
+
+  // Owner cancels the entire series while customer still has confirmation page open
+  const cancelRes = await localService.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token: ownerFinishTokenA, mode: 'cancel_series' }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.50.0.2'
+  });
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.body.code, 'SERIES_CANCELED');
+
+  const emailsBeforeResurrectAttempt = sentEmails.length;
+  const resurrectAttempt = await localService.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...baseReq(),
+      quote: { ...baseReq().quote, addons: { fridge: 1, fridgeDouble: 0, oven: 0, windows: 0, pets: 0 } },
+      updateToken: customerUpdateTokenA
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.50.0.1'
+  });
+  assert.equal(resurrectAttempt.status, 409);
+  assert.equal(resurrectAttempt.body.code, 'BOOKING_CANCELED');
+  assert.equal(resurrectAttempt.body.fallbackMailtoUrl, undefined, 'Canceled booking must not return fallbackMailtoUrl');
+  assert.equal(sentEmails.length, emailsBeforeResurrectAttempt, 'Zero owner/customer emails may send when canceled');
+  assert.equal(
+    localService.getCalendarAvailability().availableDates.find(d => d.date === '2026-11-12').slots.find(s => s.slotId === '08:00-11:00').status,
+    'AVAILABLE',
+    'Canceled slot must stay AVAILABLE and never be resurrected'
+  );
+
+  // Verify 2-hour post-confirmation edit session timeout on an active (non-canceled) booking >24h ahead
+  const bookedTimeoutTest = await localService.processEstimateRequest({
+    rawBody: JSON.stringify(baseReq('timeout.client@example.com', '2026-11-13')),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.50.0.3'
+  });
+  assert.equal(bookedTimeoutTest.status, 200);
+  const timeoutUpdateToken = bookedTimeoutTest.body.updateToken;
+
+  // Advance clock by 2 hours + 1 minute (still >72 hours before Friday Nov 13 appointment!)
+  activeNow = new Date(activeNow.getTime() + 2 * 60 * 60 * 1000 + 60 * 1000);
+  const expiredSessionEdit = await localService.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...baseReq('timeout.client@example.com', '2026-11-13'),
+      quote: { ...baseReq().quote, addons: { fridge: 0, fridgeDouble: 0, oven: 1, windows: 0, pets: 0 } },
+      updateToken: timeoutUpdateToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.50.0.3'
+  });
+  assert.equal(expiredSessionEdit.status, 400);
+  assert.equal(expiredSessionEdit.body.code, 'EDIT_SESSION_EXPIRED');
+
+  // --- Part B: Stateless multi-instance Vercel check via live Google Calendar + Apps Script v11 ---
+  activeNow = new Date('2026-11-09T15:00:00Z');
+  const origFetch = globalThis.fetch;
+  let remoteBusyList = [];
+  let simulateRebookedByAnotherCustomer = false;
+  let webhookPostCount = 0;
+
+  process.env.EMAIL_WEBHOOK_URL = 'https://script.google.com/macros/s/test-v11-no-resurrect/exec';
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).startsWith('https://script.google.com/')) {
+      if ((init.method || 'GET').toUpperCase() === 'GET') {
+        return new Response(
+          JSON.stringify({ ok: true, scriptVersion: '2026-12-v11', busyIntervals: remoteBusyList }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      webhookPostCount += 1;
+      const body = JSON.parse(init.body);
+      if (body.action === 'createBooking' && body.isUpdated && simulateRebookedByAnotherCustomer) {
+        // Customer B re-booked 08:00-11:00, so busyIntervals wasn't empty,
+        // and Apps Script v11 detects Customer A's Reference ID was deleted!
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            code: 'BOOKING_CANCELED_OR_REMOVED',
+            scriptVersion: '2026-12-v11',
+            error: 'This appointment was canceled or removed from the schedule and can no longer be modified online.'
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, scriptVersion: '2026-12-v11', ownerEmailSent: true, customerEmailSent: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return origFetch(url, init);
+  };
+
+  try {
+    // Instance 1 creates the booking; Customer A keeps confirmation tab open with `statelessToken`
+    const instance1 = createIntakeService({
+      nowFn: () => activeNow,
+      includeBaselineSchedule: false,
+      finishEarlySecret: SECRET
+    });
+    const createdOnInst1 = await instance1.processEstimateRequest({
+      rawBody: JSON.stringify(baseReq('stateless.a@example.com', '2026-11-16')),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.50.0.8'
+    });
+    assert.equal(createdOnInst1.status, 200);
+    const statelessToken = createdOnInst1.body.updateToken;
+
+    // Owner cancels the series -> Google Calendar now has zero busyIntervals on 2026-11-16.
+    // Customer A's edit lands on a brand-new cold Vercel Instance 2 (`localBookings` is empty!).
+    remoteBusyList = [];
+    const instance2 = createIntakeService({
+      nowFn: () => activeNow,
+      includeBaselineSchedule: false,
+      finishEarlySecret: SECRET
+    });
+    const postsBeforeEmptyCheck = webhookPostCount;
+    const coldResurrect1 = await instance2.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...baseReq('stateless.a@example.com', '2026-11-16'),
+        quote: { ...baseReq().quote, addons: { fridge: 1, fridgeDouble: 0, oven: 0, windows: 0, pets: 0 } },
+        updateToken: statelessToken
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.50.0.8'
+    });
+    assert.equal(coldResurrect1.status, 409);
+    assert.equal(coldResurrect1.body.code, 'BOOKING_CANCELED');
+    assert.equal(webhookPostCount, postsBeforeEmptyCheck, 'Pre-flight remote calendar check must block before POSTing emails');
+
+    // Even if Customer B already booked 2026-11-16 08:00-11:00, Apps Script v11 rejects Customer A's deleted Ref ID
+    remoteBusyList = [{ date: '2026-11-16', startMinutes: 480, endMinutes: 660 }];
+    simulateRebookedByAnotherCustomer = true;
+    const instance3 = createIntakeService({
+      nowFn: () => activeNow,
+      includeBaselineSchedule: false,
+      finishEarlySecret: SECRET
+    });
+    const coldResurrect2 = await instance3.processEstimateRequest({
+      rawBody: JSON.stringify({
+        ...baseReq('stateless.a@example.com', '2026-11-16'),
+        quote: { ...baseReq().quote, addons: { fridge: 1, fridgeDouble: 0, oven: 0, windows: 0, pets: 0 } },
+        updateToken: statelessToken
+      }),
+      headers: { 'content-type': 'application/json' },
+      clientIp: '10.50.0.8'
+    });
+    assert.equal(coldResurrect2.status, 409);
+    assert.equal(coldResurrect2.body.code, 'BOOKING_CANCELED');
+    assert.equal(coldResurrect2.body.fallbackMailtoUrl, undefined);
+  } finally {
+    delete process.env.EMAIL_WEBHOOK_URL;
+    globalThis.fetch = origFetch;
+  }
+});
+
 
 
 
