@@ -3797,6 +3797,8 @@
     }
   }
 
+  let pendingModalHistoryBacks = 0;
+
   function openBookingModal() {
     ensureMountedUI();
     if (modalQuoteRecap && modalRecapToggle) {
@@ -3824,23 +3826,71 @@
     }
 
     if (modalOverlay) {
+      const wasAlreadyOpen = modalOverlay.classList.contains('open');
       modalOverlay.classList.add('open');
+      document.documentElement.classList.add('modal-open');
       document.body.classList.add('modal-open');
       void modalOverlay.offsetWidth;
       if (modalBody) modalBody.scrollTop = 0;
       requestAnimationFrame(() => recenterActiveWheelDate(false));
       if (btnCloseModal) btnCloseModal.focus();
+
+      // Push a lightweight history entry so mobile Back closes this walkthrough modal instead of exiting the site
+      if (!wasAlreadyOpen && pendingModalHistoryBacks === 0 && window.history && typeof window.history.pushState === 'function') {
+        try {
+          if (!window.history.state || !window.history.state.smartsProBookingModal) {
+            window.history.pushState({ smartsProBookingModal: true }, '');
+          }
+        } catch {
+          // Ignore restricted history API contexts
+        }
+      }
     }
     syncStickyFooterUI();
   }
 
-  function closeBookingModal() {
+  function closeBookingModal(options = {}) {
+    const fromPopState = Boolean(options && options.fromPopState);
+    const wasOpen = Boolean(modalOverlay && modalOverlay.classList.contains('open'));
     stopCalendarAutoPoll();
     if (modalOverlay) {
       modalOverlay.classList.remove('open');
+      document.documentElement.classList.remove('modal-open');
       document.body.classList.remove('modal-open');
     }
+    if (
+      wasOpen &&
+      !fromPopState &&
+      window.history &&
+      window.history.state &&
+      window.history.state.smartsProBookingModal
+    ) {
+      try {
+        pendingModalHistoryBacks += 1;
+        window.history.back();
+      } catch {
+        pendingModalHistoryBacks = Math.max(0, pendingModalHistoryBacks - 1);
+      }
+    }
   }
+
+  window.addEventListener('popstate', () => {
+    if (pendingModalHistoryBacks > 0) {
+      pendingModalHistoryBacks -= 1;
+      // If the user reopened the modal before the async history.back() settled, restore the modal history guard
+      if (modalOverlay && modalOverlay.classList.contains('open')) {
+        try {
+          window.history.pushState({ smartsProBookingModal: true }, '');
+        } catch {
+          // Ignore restricted history API contexts
+        }
+      }
+      return;
+    }
+    if (modalOverlay && modalOverlay.classList.contains('open')) {
+      closeBookingModal({ fromPopState: true });
+    }
+  });
 
   function handleBookingTriggerClick() {
     if (

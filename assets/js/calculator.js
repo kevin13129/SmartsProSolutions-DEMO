@@ -113,7 +113,7 @@
       items: [
         'Lobbies & Desks: Entry glass, desks & conference rooms',
         'Restrooms & Breakrooms: Full sanitizing & wipe-down',
-        'Floors: HEPA vacuuming, mopping & entryways',
+        'Floors: Vacuuming, mopping & entryways',
         'Direct Flow: Goes straight to Frequency & Walkthrough'
       ]
     },

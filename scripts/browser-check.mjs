@@ -145,6 +145,7 @@ try {
 
   // Commercial flow: selecting Commercial reveals Overnight card and clicking Next skips directly to Cleaning Frequency (Step 2 of 2) with Custom Quote at Walkthrough
   await evaluate('document.getElementById("card-cat-commercial").click()');
+  assert.doesNotMatch(await evaluate('document.getElementById("step1-scope-box")?.textContent || ""'), /HEPA/i);
   assert.equal(await evaluate('window.SmartsProCurrentQuote.dispatchEnvelope.workflow.id'), 'commercial_walkthrough_pipeline');
   assert.equal(await evaluate('document.getElementById("freq-card-overnight").classList.contains("is-hidden")'), false);
   assert.equal(await evaluate('document.getElementById("quote-total-amount").textContent'), 'Custom Quote at Walkthrough');
@@ -400,10 +401,29 @@ try {
   assert.equal(await evaluate('document.getElementById("modal-recap-toggle").getAttribute("aria-expanded")'), 'true');
   await evaluate('document.getElementById("modal-recap-toggle").click()');
   assert.equal(await evaluate('document.getElementById("modal-quote-recap").classList.contains("is-mobile-collapsed")'), true);
-  await evaluate('SmartsProModal.closeBookingModal(); document.getElementById("contact-intake-notice").scrollIntoView({behavior:"instant", block:"center"})');
+  // Verify scrolling to the bottom of the mobile quote summary walkthrough keeps the X close button pinned & visible at top
+  await evaluate('(() => { const b = document.getElementById("booking-modal-body"); b.scrollTop = b.scrollHeight; })()');
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const closeRectAfterScroll = await evaluate('document.getElementById("modal-close-btn").getBoundingClientRect().toJSON()');
+  assert.ok(closeRectAfterScroll.top >= 0 && closeRectAfterScroll.bottom <= 110, `Expected pinned X close button near top after mobile scroll, got ${JSON.stringify(closeRectAfterScroll)}`);
+  assert.ok(closeRectAfterScroll.width >= 38 && closeRectAfterScroll.height >= 38, 'Mobile X close button should be an easy touch target');
+  // Verify mobile browser Back button closes the modal cleanly instead of exiting the website
+  await evaluate('window.history.back()');
+  await evaluate('new Promise(resolve => setTimeout(resolve, 160))');
+  assert.equal(await evaluate('document.getElementById("booking-modal-overlay").classList.contains("open")'), false, 'Browser Back should close the open walkthrough modal');
+  await evaluate('document.getElementById("contact-intake-notice").scrollIntoView({behavior:"instant", block:"center"})');
   await evaluate('new Promise(resolve => setTimeout(resolve, 300))');
   const contactCapture = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(resolve(artifacts, 'contact-mobile.png'), Buffer.from(contactCapture.data, 'base64'));
+  // Verify glass slide-out mobile menu opens with backdrop-filter glass styling and closes cleanly
+  await evaluate('document.getElementById("mobile-nav-toggle").click()');
+  await evaluate('new Promise(resolve => setTimeout(resolve, 420))');
+  assert.equal(await evaluate('document.getElementById("mobile-drawer-overlay").classList.contains("is-open")'), true);
+  assert.match(await evaluate('getComputedStyle(document.getElementById("mobile-drawer")).backdropFilter || getComputedStyle(document.getElementById("mobile-drawer")).webkitBackdropFilter'), /blur\(/i);
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
+  await evaluate('document.getElementById("mobile-drawer-close").click()');
+  await evaluate('new Promise(resolve => setTimeout(resolve, 260))');
+  assert.equal(await evaluate('document.getElementById("mobile-drawer-overlay").classList.contains("is-open")'), false);
   assert.deepEqual(await evaluate('window.__violations'), [], 'Interactions triggered CSP');
   assert.ok(responses.filter(response => response.url.startsWith(base)).every(response => response.status === 200 || (response.status === 206 && response.url.endsWith('.mp4'))), 'A page asset failed to load');
   assert.ok(requests.every(url => url.startsWith(base)), 'Unexpected third-party network request');
