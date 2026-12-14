@@ -499,29 +499,71 @@
     'icloud.co'
   ]);
 
+  function normalizeForSecurityCheck(str) {
+    const raw = String(str || '');
+    return typeof raw.normalize === 'function' ? raw.normalize('NFKC') : raw;
+  }
+
+  function hasLinearPaymentCardDigits(str) {
+    const isWordChar = (ch) => /[0-9A-Za-z_]/.test(ch);
+    const len = str.length;
+    let i = 0;
+    while (i < len) {
+      const ch = str[i];
+      if (ch >= '0' && ch <= '9' && (i === 0 || !isWordChar(str[i - 1]))) {
+        let digits = 0;
+        let j = i;
+        let lastDigitIdx = i;
+        while (j < len) {
+          const c = str[j];
+          if (c >= '0' && c <= '9') {
+            digits += 1;
+            lastDigitIdx = j;
+            j += 1;
+          } else if (c === ' ' || c === '-') {
+            j += 1;
+          } else {
+            break;
+          }
+        }
+        const afterLastDigit = lastDigitIdx + 1;
+        const endsAtWordBoundary = afterLastDigit >= len || !isWordChar(str[afterLastDigit]);
+        if (endsAtWordBoundary && digits >= 13 && digits <= 19) {
+          return true;
+        }
+        i = Math.max(i + 1, lastDigitIdx + 1);
+      } else {
+        i += 1;
+      }
+    }
+    return false;
+  }
+
   function containsPhishingOrUrlLinks(str) {
     if (typeof str !== 'string' || !str) return false;
+    const normalized = normalizeForSecurityCheck(str);
     return (
       /\b(?:https?:\/\/|ftp:\/\/|file:\/\/|www\.|mailto:|javascript:|vbscript:|data:|bit\.ly\/|tinyurl\.com\/|cutt\.ly\/|rb\.gy\/|is\.gd\/|discord\.gg\/|t\.me\/|wa\.me\/)/i.test(
-        str
+        normalized
       ) ||
-      /\[(?:url|link)(?:=|\])/i.test(str) ||
+      /\[(?:url|link)(?:=|\])/i.test(normalized) ||
       /\b[a-z0-9-]{2,}\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*(?:com|net|org|io|co|biz|info|xyz|top|click|link|shop|online|site|ru|cn)\b/i.test(
-        str
+        normalized
       ) ||
       /(?<![@\w.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz|shop|online|site|icu|vip|loan|bet|casino)(?:\/|\b)(?![@\w-])/i.test(
-        str
+        normalized
       )
     );
   }
 
   function containsSensitiveSecretOrCard(str) {
     if (typeof str !== 'string' || !str) return false;
-    if (/\b(?:\d[ -]*?){13,19}\b/.test(str)) return true;
-    if (/\bssn\s*[:#=-]?\s*\d{3}[ -]?\d{2}[ -]?\d{4}\b/i.test(str)) return true;
+    const normalized = normalizeForSecurityCheck(str);
+    if (hasLinearPaymentCardDigits(normalized)) return true;
+    if (/\bssn\s*[:#=-]?\s*\d{3}[ -]?\d{2}[ -]?\d{4}\b/i.test(normalized)) return true;
     if (
       /\b(?:alarm|security|keypad|lockbox|gate|door)\s*(?:code|pin|passcode|password)\s*(?:is\b|[:#=-])?\s*#?[0-9A-Za-z*#]{3,12}\b/i.test(
-        str
+        normalized
       )
     ) {
       return true;

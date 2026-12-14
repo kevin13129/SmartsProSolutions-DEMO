@@ -16,13 +16,28 @@
   }
 
   /**
-   * Generates a client-side idempotency token for safe retry deduplication.
+   * Generates a client-side idempotency token using Web Crypto CSPRNG only (never Math.random).
    */
   function generateIdempotencyKey() {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return `sps-${crypto.randomUUID()}`;
+    const webCrypto =
+      typeof crypto !== 'undefined'
+        ? crypto
+        : typeof window !== 'undefined' && window.crypto
+          ? window.crypto
+          : null;
+    if (webCrypto && typeof webCrypto.randomUUID === 'function') {
+      return `sps-${webCrypto.randomUUID()}`;
     }
-    return `sps-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      webCrypto.getRandomValues(bytes);
+      let hex = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      return `sps-${hex}`;
+    }
+    return '';
   }
 
   /**
@@ -137,15 +152,18 @@
     }
 
     const idempotencyKey = customIdempotencyKey || generateIdempotencyKey();
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    };
+    if (idempotencyKey) {
+      reqHeaders['Idempotency-Key'] = idempotencyKey;
+    }
 
     try {
       const response = await fetch('/api/estimate-request', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'Idempotency-Key': idempotencyKey
-        },
+        headers: reqHeaders,
         credentials: 'same-origin',
         body: JSON.stringify(cleanBody)
       });

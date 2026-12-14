@@ -149,7 +149,7 @@ test('browser scripts have no unsafe HTML sinks, credential signatures, or brows
     const source = await read(file);
     new Script(source, { filename: file });
     assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function\s*\(/);
-    assert.doesNotMatch(source, /XMLHttpRequest|sendBeacon|WebSocket|\.setItem\s*\(|indexedDB|document\.cookie/);
+    assert.doesNotMatch(source, /XMLHttpRequest|sendBeacon|WebSocket|\.setItem\s*\(|indexedDB|document\.cookie|\bMath\.random\s*\(/);
     if (file !== 'assets/js/api.js') {
       assert.doesNotMatch(source, /\bfetch\s*\(/);
     }
@@ -3709,6 +3709,88 @@ test('21. Canceled series or cleared day cannot be resurrected via open confirma
     delete process.env.EMAIL_WEBHOOK_URL;
     globalThis.fetch = origFetch;
   }
+});
+
+test('22. Website-scoped pen-test hardening: O(n) ReDoS-proof card scan, Unicode NFKC phishing/case-folding, spoofed IP rejection, smuggling header block, and /api no-store edge cache', async () => {
+  const {
+    canonicalizeEmailForRateLimit,
+    containsPhishingOrUrlLinks,
+    looksLikePaymentCard,
+    readBoundedBody,
+    resolveClientIp
+  } = await import('../server/intake-service.mjs');
+
+  // 1. ReDoS protection (#7): adversarial 2,500-char digit/space sequence completes in < 25ms (strictly O(n))
+  const redosBomb = `${'1 '.repeat(1200)}1a`;
+  const t0 = performance.now();
+  assert.equal(looksLikePaymentCard(redosBomb), false);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 25, `Card scanner took ${elapsedMs.toFixed(2)}ms on ReDoS probe (must be < 25ms)`);
+  assert.equal(looksLikePaymentCard('Card 4111 1111 1111 1111'), true);
+  assert.equal(looksLikePaymentCard('Call (318) 564-4360 today'), false);
+
+  // 2. Unicode NFKC & case-folding collisions (#20 "Unicode = SPOTIFY"):
+  //    Kelvin sign \u212A ('K'), Turkish dotted I \u0130 ('İ'), and fullwidth chars collapse cleanly
+  assert.equal(canonicalizeEmailForRateLimit('\u212Aevin+spam@Ｇmail.com'), 'kevin@gmail.com');
+  assert.equal(canonicalizeEmailForRateLimit('\u0130nfo.team@googlemail.com'), 'infoteam@gmail.com');
+  assert.equal(containsPhishingOrUrlLinks('Check out ｈｔｔｐｓ：／／ｅｖｉｌ．ｃｏｍ right now'), true);
+  assert.equal(containsPhishingOrUrlLinks('Visit ｗｗｗ．ｓｐａｍ．ｃｏｍ'), true);
+  assert.equal(looksLikePaymentCard('Card: ４１１１-１１１１-１１１１-１１１１'), true);
+  assert.equal(looksLikePaymentCard('ＳＳＮ: １２３-４５-６７８９'), true);
+
+  // 3. Spoofed IP header defense (#11): direct public socket outside Vercel ignores spoofed headers
+  const prevVercelEnv = process.env.VERCEL;
+  delete process.env.VERCEL;
+  try {
+    assert.equal(
+      resolveClientIp({
+        headers: {
+          'x-vercel-forwarded-for': '1.2.3.4',
+          'x-real-ip': '1.2.3.5',
+          'x-forwarded-for': '1.2.3.6'
+        },
+        socket: { remoteAddress: '203.0.113.55' }
+      }),
+      '203.0.113.55'
+    );
+    // IPv4-mapped IPv6 canonicalizes to IPv4 so rate-limit buckets cannot be split
+    assert.equal(
+      resolveClientIp({
+        headers: {},
+        socket: { remoteAddress: '::ffff:203.0.113.55' }
+      }),
+      '203.0.113.55'
+    );
+    // Malformed / oversized garbage headers behind local proxy are rejected cleanly
+    assert.equal(
+      resolveClientIp({
+        headers: { 'x-real-ip': 'spoofed-non-ip-payload'.repeat(20) },
+        socket: { remoteAddress: '127.0.0.1' }
+      }),
+      '127.0.0.1'
+    );
+  } finally {
+    if (prevVercelEnv !== undefined) process.env.VERCEL = prevVercelEnv;
+  }
+
+  // 4. Request smuggling header conflict defense (#9): conflicting Content-Length + Transfer-Encoding or duplicate CL rejected
+  const smuggledClTe = await readBoundedBody({
+    headers: { 'content-length': '42', 'transfer-encoding': 'chunked' },
+    body: '{"ok":true}'
+  });
+  assert.equal(smuggledClTe, '');
+  const smuggledDupCl = await readBoundedBody({
+    headers: { 'content-length': '42, 42' },
+    body: '{"ok":true}'
+  });
+  assert.equal(smuggledDupCl, '');
+
+  // 5. Edge cache poisoning prevention (#10): vercel.json explicitly forces no-store on /api/(.*)
+  const apiHeaderRule = deployment.headers.find((rule) => rule.source === '/api/(.*)');
+  assert.ok(apiHeaderRule, 'vercel.json must define an explicit /api/(.*) header rule');
+  const apiHeaderMap = Object.fromEntries(apiHeaderRule.headers.map((h) => [h.key, h.value]));
+  assert.equal(apiHeaderMap['Cache-Control'], 'no-store');
+  assert.equal(apiHeaderMap['CDN-Cache-Control'], 'no-store');
 });
 
 

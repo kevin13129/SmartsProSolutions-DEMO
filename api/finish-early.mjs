@@ -9,6 +9,7 @@ import { headers as securityHeaders } from '../scripts/build.mjs';
 export default async function handler(req, res) {
   Object.entries(securityHeaders).forEach(([key, value]) => res.setHeader(key, value));
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('CDN-Cache-Control', 'no-store');
 
   if (req.method === 'GET' || req.method === 'HEAD') {
     const parsedUrl = new URL(req.url || '/api/finish-early', 'https://www.smartsprosolutions.com');

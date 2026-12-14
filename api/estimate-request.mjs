@@ -9,6 +9,7 @@ import { headers as securityHeaders } from '../scripts/build.mjs';
 export default async function handler(req, res) {
   Object.entries(securityHeaders).forEach(([key, value]) => res.setHeader(key, value));
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('CDN-Cache-Control', 'no-store');
 
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');

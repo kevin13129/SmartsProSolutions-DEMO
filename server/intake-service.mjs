@@ -43,7 +43,17 @@ const MAX_SIGNED_TOKEN_LENGTH = 2048;
  * framework lazy req.body getters when the stream is still unread.
  */
 export async function readBoundedBody(req, maxBytes = MAX_BODY_BYTES) {
-  const declaredLen = Number(req?.headers?.['content-length']);
+  const rawContentLen = req?.headers?.['content-length'];
+  const rawTransferEnc = req?.headers?.['transfer-encoding'];
+  // Reject conflicting Content-Length + Transfer-Encoding or duplicate comma-joined Content-Length headers
+  if (
+    (rawContentLen !== undefined && rawTransferEnc !== undefined) ||
+    Array.isArray(rawContentLen) ||
+    (typeof rawContentLen === 'string' && rawContentLen.includes(','))
+  ) {
+    return '';
+  }
+  const declaredLen = Number(rawContentLen);
   if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
     return 'X'.repeat(maxBytes + 2);
   }
@@ -394,16 +404,60 @@ function containsControlChars(str, allowNewlines = false) {
   return /[\x00-\x1F\x7F]/.test(str);
 }
 
-function looksLikePaymentCard(str) {
+function normalizeSecurityString(str) {
+  const raw = String(str || '');
+  return typeof raw.normalize === 'function' ? raw.normalize('NFKC') : raw;
+}
+
+/**
+ * Linear-time O(n) 13-19 digit payment-card scanner (replaces nested-quantifier regex to prevent ReDoS).
+ */
+export function hasLinearPaymentCardDigits(str) {
+  const isWordChar = (ch) => /[0-9A-Za-z_]/.test(ch);
+  const len = str.length;
+  let i = 0;
+  while (i < len) {
+    const ch = str[i];
+    if (ch >= '0' && ch <= '9' && (i === 0 || !isWordChar(str[i - 1]))) {
+      let digits = 0;
+      let j = i;
+      let lastDigitIdx = i;
+      while (j < len) {
+        const c = str[j];
+        if (c >= '0' && c <= '9') {
+          digits += 1;
+          lastDigitIdx = j;
+          j += 1;
+        } else if (c === ' ' || c === '-') {
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      const afterLastDigit = lastDigitIdx + 1;
+      const endsAtWordBoundary = afterLastDigit >= len || !isWordChar(str[afterLastDigit]);
+      if (endsAtWordBoundary && digits >= 13 && digits <= 19) {
+        return true;
+      }
+      i = Math.max(i + 1, lastDigitIdx + 1);
+    } else {
+      i += 1;
+    }
+  }
+  return false;
+}
+
+export function looksLikePaymentCard(str) {
   if (typeof str !== 'string' || !str) return false;
-  // 1. Detect 13-19 digit payment card sequences separated by spaces or hyphens
-  if (/\b(?:\d[ -]*?){13,19}\b/.test(str)) return true;
+  const normalized = normalizeSecurityString(str);
+  // 1. Detect 13-19 digit payment card sequences separated by spaces or hyphens in strictly linear O(n) time
+  if (hasLinearPaymentCardDigits(normalized)) return true;
   // 2. Detect explicit US SSN disclosures (e.g., "SSN: 123-45-6789")
-  if (/\bssn\s*[:#=-]?\s*\d{3}[ -]?\d{2}[ -]?\d{4}\b/i.test(str)) return true;
+  if (/\bssn\s*[:#=-]?\s*\d{3}[ -]?\d{2}[ -]?\d{4}\b/i.test(normalized)) return true;
   // 3. Detect explicit alarm/gate/keypad/lockbox secret codes per AGENTS.md sensitive-secret boundary
   if (
     /\b(?:alarm|security|keypad|lockbox|gate|door)\s*(?:code|pin|passcode|password)\s*(?:is\b|[:#=-])?\s*#?[0-9A-Za-z*#]{3,12}\b/i.test(
-      str
+      normalized
     )
   ) {
     return true;
@@ -413,20 +467,22 @@ function looksLikePaymentCard(str) {
 
 /**
  * Detects URLs, hyperlinks, BBCode links, obfuscated [dot] domains, or spam domains in customer text fields.
+ * Normalizes Unicode NFKC first so fullwidth/compatibility URLs (e.g. ｈｔｔｐｓ://) cannot bypass filtering.
  * Allows bare @domain email mentions in notes while blocking standalone web domains and URLs.
  */
-function containsPhishingOrUrlLinks(str) {
+export function containsPhishingOrUrlLinks(str) {
   if (typeof str !== 'string' || !str) return false;
+  const normalized = normalizeSecurityString(str);
   return (
     /\b(?:https?:\/\/|ftp:\/\/|file:\/\/|www\.|mailto:|javascript:|vbscript:|data:|bit\.ly\/|tinyurl\.com\/|cutt\.ly\/|rb\.gy\/|is\.gd\/|discord\.gg\/|t\.me\/|wa\.me\/)/i.test(
-      str
+      normalized
     ) ||
-    /\[(?:url|link)(?:=|\])/i.test(str) ||
+    /\[(?:url|link)(?:=|\])/i.test(normalized) ||
     /\b[a-z0-9-]{2,}\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*(?:com|net|org|io|co|biz|info|xyz|top|click|link|shop|online|site|ru|cn)\b/i.test(
-      str
+      normalized
     ) ||
     /(?<![@\w.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|io|ru|cn|xyz|top|click|link|info|biz|shop|online|site|icu|vip|loan|bet|casino)(?:\/|\b)(?![@\w-])/i.test(
-      str
+      normalized
     )
   );
 }
@@ -523,7 +579,10 @@ export function isValidStrictEmailSyntax(email) {
  * per-contact rate limits or mail-bomb a single inbox.
  */
 export function canonicalizeEmailForRateLimit(email) {
-  const clean = String(email || '').trim().toLowerCase();
+  const clean = normalizeSecurityString(email)
+    .trim()
+    .toLowerCase()
+    .replace(/\u0307/g, ''); // Strip combining dot above from Turkish 'İ'.toLowerCase() ('i\u0307')
   const atIdx = clean.indexOf('@');
   if (atIdx <= 0) return clean;
   let local = clean.slice(0, atIdx);
@@ -839,6 +898,7 @@ function verifySignedTokenPayload(token, secret = getFinishEarlySecret(), nowMs 
 
   if (
     !parsed ||
+    hasDangerousKeys(parsed) ||
     parsed.v !== 1 ||
     typeof parsed.ref !== 'string' ||
     !/^SPS-[A-Z0-9]{6,20}$/.test(parsed.ref) ||
@@ -897,27 +957,70 @@ export function verifyBookingUpdateToken(token, secret = getFinishEarlySecret(),
   return verified;
 }
 
+function sanitizeIpToken(raw) {
+  let clean = String(raw || '').trim();
+  if (!clean || clean.length > 64) return '';
+  if (clean.startsWith('[') && clean.includes(']')) {
+    clean = clean.slice(1, clean.indexOf(']'));
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(clean)) {
+    clean = clean.slice(0, clean.lastIndexOf(':'));
+  }
+  if (clean.toLowerCase().startsWith('::ffff:')) {
+    const v4Part = clean.slice(7);
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v4Part)) {
+      const octets = v4Part.split('.').map(Number);
+      if (octets.every((n) => n >= 0 && n <= 255)) return v4Part;
+      return '';
+    }
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean)) {
+    const octets = clean.split('.').map(Number);
+    if (octets.every((n) => n >= 0 && n <= 255)) return clean;
+    return '';
+  }
+  if (/^[0-9a-fA-F:]{2,45}$/.test(clean) && clean.includes(':')) {
+    return clean.toLowerCase();
+  }
+  return '';
+}
+
+function isTrustedProxySocket(addr) {
+  const ip = sanitizeIpToken(addr);
+  if (!ip) return true; // Unit-test mock req without live TCP socket
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.')) return true;
+  if (/^172\.(?:1[6-9]|2\d|3[01])\./.test(ip)) return true;
+  if (ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('fe80:')) return true;
+  return false;
+}
+
 /**
- * Resolves the trusted client IP from proxy headers without trusting spoofable leftmost X-Forwarded-For entries.
- * Prefers Vercel's edge-injected headers before falling back to the rightmost X-Forwarded-For hop or socket address.
+ * Resolves the trusted client IP from proxy headers without trusting spoofable leftmost X-Forwarded-For entries
+ * or spoofed proxy headers sent directly from public external TCP sockets outside Vercel.
  */
 export function resolveClientIp(req) {
   const headers = req?.headers || {};
-  const vercelForwarded = headers['x-vercel-forwarded-for'];
-  if (typeof vercelForwarded === 'string' && vercelForwarded.trim()) {
-    const parts = vercelForwarded.split(',').map((s) => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
+  const rawSocketIp = req?.socket?.remoteAddress || '';
+  const trustProxyHeaders = Boolean(process.env.VERCEL) || isTrustedProxySocket(rawSocketIp);
+
+  if (trustProxyHeaders) {
+    const vercelForwarded = headers['x-vercel-forwarded-for'];
+    if (typeof vercelForwarded === 'string' && vercelForwarded.trim()) {
+      const parts = vercelForwarded.split(',').map((s) => sanitizeIpToken(s)).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
+    const realIp = sanitizeIpToken(headers['x-real-ip']);
+    if (realIp) {
+      return realIp;
+    }
+    const forwardedFor = headers['x-forwarded-for'];
+    if (typeof forwardedFor === 'string' && forwardedFor.trim()) {
+      const parts = forwardedFor.split(',').map((s) => sanitizeIpToken(s)).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
   }
-  const realIp = headers['x-real-ip'];
-  if (typeof realIp === 'string' && realIp.trim()) {
-    return realIp.trim();
-  }
-  const forwardedFor = headers['x-forwarded-for'];
-  if (typeof forwardedFor === 'string' && forwardedFor.trim()) {
-    const parts = forwardedFor.split(',').map((s) => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  return req?.socket?.remoteAddress || '127.0.0.1';
+
+  return sanitizeIpToken(rawSocketIp) || '127.0.0.1';
 }
 
 function resolvePublicSiteOrigin(headers = {}) {
@@ -1827,7 +1930,7 @@ export function buildCalendarIcs(validatedRecord, referenceCode, ownerEmail = DE
 
 function hashContactIdentityField(val) {
   return createHash('sha256')
-    .update(String(val || '').trim().toLowerCase(), 'utf8')
+    .update(normalizeSecurityString(val).trim().toLowerCase().replace(/\u0307/g, ''), 'utf8')
     .digest('hex')
     .slice(0, 16);
 }
