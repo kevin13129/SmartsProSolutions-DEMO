@@ -276,12 +276,14 @@ try {
   assert.match(await evaluate('document.getElementById("addon-item-powerwash").textContent'), /Power Wash Window Sets/);
   assert.match(await evaluate('document.getElementById("addon-item-powerwash").textContent'), /Starting from \$25 per set/);
   assert.match(await evaluate('document.getElementById("step5-deposit-note").textContent'), /flexible workload windows/i);
-  await evaluate('document.getElementById("btn-dishes-plus").click()');
+  assert.equal(await evaluate('document.getElementById("val-addon-dishes")'), null);
+  assert.match(await evaluate('document.getElementById("addon-item-dishes").textContent'), /Flat \$30/);
+  await evaluate('document.getElementById("btn-dishes-yes").click()');
   await evaluate('document.getElementById("btn-windows-toggle").click()');
   await evaluate('document.getElementById("btn-powerwash-plus").click()');
-  // 329.99 + 24.78 + 49.00 + 25.00 = 428.77
-  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 428.77);
-  await evaluate('document.getElementById("btn-dishes-minus").click()');
+  // 329.99 + 30.00 + 49.00 + 25.00 = 433.99
+  assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 433.99);
+  await evaluate('document.getElementById("btn-dishes-no").click()');
   await evaluate('document.getElementById("btn-windows-toggle").click()');
   await evaluate('document.getElementById("btn-powerwash-minus").click()');
   assert.equal(await evaluate('window.SmartsProCurrentQuote.calculation.grandTotal'), 329.99);
@@ -318,8 +320,8 @@ try {
   assert.equal(await evaluate('getComputedStyle(document.getElementById("calendar-edit-cutoff-notice")).color'), 'rgb(153, 27, 27)');
   assert.equal(await evaluate('getComputedStyle(document.getElementById("intake-cutoff-policy-note")).color'), 'rgb(185, 28, 28)');
   const initialCutoffText = await evaluate('document.getElementById("calendar-edit-cutoff-notice").textContent');
-  assert.match(initialCutoffText, /24-Hour Edit Policy/i);
-  assert.match(initialCutoffText, /no longer be able to edit details online/i);
+  assert.match(initialCutoffText, /24-Hour (?:Edit & Cancellation Policy|Policy — No Online Edits or Cancellations)/i);
+  assert.match(initialCutoffText, /no longer be able to edit details or cancel online/i);
 
   // Verify vertical wheel Next Day nudge advances selected date and syncs sticky footer, banner & 24-hr cutoff notice
   const initialWheelDate = await evaluate('document.querySelector("#calendar-date-grid .calendar-wheel-item.active")?.getAttribute("data-cal-date")');
@@ -463,6 +465,30 @@ try {
   assert.deepEqual(await evaluate('window.__violations'), [], 'Finish-early page triggered CSP');
   assert.equal(await evaluate('document.querySelectorAll("form").length'), 0);
   console.log('PASS /api/finish-early strict CSP page check');
+
+  await send('Page.navigate', { url: `${base}/api/cancel-appointment?token=invalid.token` });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.deepEqual(await evaluate('window.__violations'), [], 'Cancel-appointment page triggered CSP');
+  assert.equal(await evaluate('document.querySelectorAll("form").length'), 0);
+  console.log('PASS /api/cancel-appointment strict CSP page check');
+
+  // Verify custom 404 page on a nested missing URL (tests root-relative assets, strict CSP, and desktop/mobile layout)
+  const missingStatus = (await fetch(`${base}/services/missing/page`)).status;
+  assert.equal(missingStatus, 404);
+  for (const [width, height] of [[1440, 1000], [390, 844]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 500 });
+    await send('Page.navigate', { url: `${base}/services/missing/page` });
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.deepEqual(await evaluate('window.__violations'), [], 'Custom 404 page triggered CSP');
+    assert.equal(await evaluate('document.querySelectorAll("form").length'), 0);
+    assert.match(await evaluate('document.getElementById("not-found-heading").textContent'), /cleaned this spot/i);
+    assert.equal(await evaluate('document.querySelector(".not-found-media-img").complete && document.querySelector(".not-found-media-img").naturalWidth > 0'), true);
+    assert.equal(await evaluate('document.querySelector(".not-found-logo").complete && document.querySelector(".not-found-logo").naturalWidth > 0'), true);
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
+    const shot404 = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await writeFile(resolve(artifacts, `404-${width}.png`), Buffer.from(shot404.data, 'base64'));
+  }
+  console.log('PASS custom 404 page strict CSP, nested-path assets, and responsive layout check');
 } finally {
   if (socket) socket.close();
   browser.kill();

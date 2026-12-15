@@ -32,6 +32,9 @@ export const CALENDAR_AVAILABILITY_RATE_LIMIT_MAX = 60;
 export const CALENDAR_AVAILABILITY_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 export const FINISH_EARLY_OWNER_RATE_LIMIT_MAX = 30;
 export const FINISH_EARLY_BAD_TOKEN_RATE_LIMIT_MAX = 10;
+export const CUSTOMER_CANCEL_RATE_LIMIT_MAX = 15;
+export const CUSTOMER_CANCEL_BAD_TOKEN_RATE_LIMIT_MAX = 10;
+export const CUSTOMER_CANCEL_CUTOFF_MS = 24 * 60 * 60 * 1000;
 const CALENDAR_SYNC_CACHE_TTL_MS = 15 * 1000;
 const MAX_REMOTE_BUSY_INTERVALS = 500;
 const MAX_TRACKED_BUCKETS = 500;
@@ -263,7 +266,7 @@ const SERVER_PRICING_CONFIG = Object.freeze({
     fridge: 54.99,
     fridgeDouble: 64.99,
     oven: 61.88,
-    dishes: 24.78,
+    dishes: 30,
     windows: 35,
     powerWashWindows: 25,
     pets: 35
@@ -957,6 +960,32 @@ export function verifyBookingUpdateToken(token, secret = getFinishEarlySecret(),
   return verified;
 }
 
+export function createCustomerCancelToken(payload, secret = getFinishEarlySecret()) {
+  return signTokenPayload({ ...payload, kind: 'customer_cancel' }, secret);
+}
+
+export function verifyCustomerCancelToken(token, secret = getFinishEarlySecret(), nowMs = Date.now()) {
+  const verified = verifySignedTokenPayload(token, secret, nowMs);
+  if (!verified.ok) {
+    return {
+      ok: false,
+      code: verified.code === 'EXPIRED_TOKEN' ? 'EXPIRED_TOKEN' : 'INVALID_CANCEL_TOKEN',
+      message:
+        verified.code === 'EXPIRED_TOKEN'
+          ? 'This cancellation link has expired. Please call (318) 564-4360 for assistance.'
+          : 'This cancellation link is invalid or could not be verified. Please call (318) 564-4360 for assistance.'
+    };
+  }
+  if (verified.payload.kind !== 'customer_cancel') {
+    return {
+      ok: false,
+      code: 'INVALID_TOKEN_TYPE',
+      message: 'This token is not authorized for appointment cancellation.'
+    };
+  }
+  return verified;
+}
+
 function sanitizeIpToken(raw) {
   let clean = String(raw || '').trim();
   if (!clean || clean.length > 64) return '';
@@ -1248,7 +1277,7 @@ export function calculateAuthoritativeQuote(quoteInput) {
   const fridgeCount = Number(addons.fridge) || 0;
   const fridgeDoubleCount = Number(addons.fridgeDouble) || 0;
   const ovenCount = Number(addons.oven) || 0;
-  const dishesCount = Number(addons.dishes) || 0;
+  const dishesCount = Number(addons.dishes) > 0 ? 1 : 0;
   const windowsCount = Number(addons.windows) > 0 ? 1 : 0;
   const powerWashWindowsCount = Number(addons.powerWashWindows) || 0;
 
@@ -1710,7 +1739,7 @@ export function validateEstimateRequest(
     !isIntInRange(fridgeCount, 0, 5) ||
     !isIntInRange(fridgeDoubleCount, 0, 5) ||
     !isIntInRange(ovenCount, 0, 5) ||
-    !isIntInRange(dishesCount, 0, 5) ||
+    !isIntInRange(dishesCount, 0, 1) ||
     !isIntInRange(windowsCount, 0, 1) ||
     !isIntInRange(powerWashWindowsCount, 0, 30) ||
     !isIntInRange(petsCount, 0, 5)
@@ -2075,7 +2104,7 @@ function computeBookingChangeItems(prevSnap, validatedRecord) {
     { key: 'fridge', snapKey: 'fr', label: 'Single Fridge Cleaning', rateLabel: 'from $54.99/ea', unitPrice: cfgAddons.fridge },
     { key: 'fridgeDouble', snapKey: 'fr2', label: 'Double Fridge Cleaning', rateLabel: 'from $64.99/ea', unitPrice: cfgAddons.fridgeDouble },
     { key: 'oven', snapKey: 'ov', label: 'Inside Oven Cleaning', rateLabel: 'from $61.88/ea', unitPrice: cfgAddons.oven },
-    { key: 'dishes', snapKey: 'dsh', label: 'Dishes Cleaning', rateLabel: 'from $24.78/ea', unitPrice: cfgAddons.dishes },
+    { key: 'dishes', snapKey: 'dsh', label: 'Dishes', rateLabel: '$30 flat', unitPrice: cfgAddons.dishes },
     {
       key: 'windows',
       snapKey: 'win',
@@ -2098,13 +2127,18 @@ function computeBookingChangeItems(prevSnap, validatedRecord) {
         detail:
           meta.key === 'windows'
             ? `Added whole-home Interior Windows (+$${addedCost})`
-            : `+${added} added (${prevVal}x → ${curVal}x, +$${addedCost})`
+            : meta.key === 'dishes'
+              ? `Added Dishes (+$${addedCost})`
+              : `+${added} added (${prevVal}x → ${curVal}x, +$${addedCost})`
       });
     } else if (curVal < prevVal) {
       items.push({
         badge: 'UPDATED',
         label: meta.label,
-        detail: `Adjusted from ${prevVal}x → ${curVal}x`
+        detail:
+          meta.key === 'dishes'
+            ? 'Updated Dishes: Yes → No'
+            : `Adjusted from ${prevVal}x → ${curVal}x`
       });
     }
   }
@@ -2322,7 +2356,7 @@ export function buildAutomatedEmailContent(
   validatedRecord,
   referenceCode,
   ownerEmail = DEFAULT_OWNER_EMAIL,
-  { finishEarlyUrl = '' } = {}
+  { finishEarlyUrl = '', customerCancelUrl = '' } = {}
 ) {
   const { customer, appointment, quote, calculation } = validatedRecord;
   const isCommercial = quote.serviceCategory === 'commercial';
@@ -2373,7 +2407,7 @@ export function buildAutomatedEmailContent(
   if (quote.addons.fridge > 0) addonParts.push(`${quote.addons.fridge}x Single Fridge (from $54.99)`);
   if (quote.addons.fridgeDouble > 0) addonParts.push(`${quote.addons.fridgeDouble}x Double Fridge (from $64.99)`);
   if (quote.addons.oven > 0) addonParts.push(`${quote.addons.oven}x Inside Oven (from $61.88)`);
-  if (quote.addons.dishes > 0) addonParts.push(`${quote.addons.dishes}x Dishes (from $24.78)`);
+  if (quote.addons.dishes > 0) addonParts.push('Dishes ($30)');
   if (quote.addons.windows > 0) {
     addonParts.push(`Interior Windows ($${windowsUnitPrice} scaled for ${quote.sqft.toLocaleString()} sq ft)`);
   }
@@ -2632,8 +2666,20 @@ export function buildAutomatedEmailContent(
       : `${isUpdated ? 'Updated Total:' : 'Estimated Total:'}     $${calculation.grandTotal.toFixed(2)} (50% Deposit Required In Person • No Online Payment)`,
     `Deposit Policy:      A 50% deposit is required in person for the service.`,
     `Window Policy:       ${FLEXIBLE_WINDOW_POLICY_TEXT}`,
-    `24-Hour Edit Policy: Online edits lock 24 hours before your scheduled appointment.`,
+    `24-Hour Policy:      Online edits and cancellations lock 24 hours before your scheduled appointment.`,
     `Google Calendar:     ${customerCalendarUrl}`,
+    ...(customerCancelUrl
+      ? [
+          ``,
+          recurrence.isRecurring
+            ? `SKIP NEXT SINGLE VISIT (MORE THAN 24 HOURS BEFORE ARRIVAL):`
+            : `CANCEL APPOINTMENT (MORE THAN 24 HOURS BEFORE ARRIVAL):`,
+          recurrence.isRecurring
+            ? `Online link skips 1 upcoming visit only — all future recurring visits stay booked. To cancel multiple dates or end your recurring plan, please call (318) 564-4360.`
+            : `You can cancel this appointment online anytime more than 24 hours before arrival. Within 24 hours, please call (318) 564-4360.`,
+          `${customerCancelUrl}`
+        ]
+      : []),
     ...(customer.notes ? [`Your Notes:          ${customer.notes}`] : []),
     ``,
     isOvernight
@@ -2709,9 +2755,20 @@ export function buildAutomatedEmailContent(
         <div style="background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #1E3A8A; line-height: 1.5;">
           <div><strong>Deposit Policy:</strong> A 50% deposit is required in person for the service.</div>
           <div style="margin-top: 4px;"><strong>Flexible Time Windows:</strong> ${escapeHtml(FLEXIBLE_WINDOW_POLICY_TEXT)}</div>
+          <div style="margin-top: 4px; color: #B91C1C;"><strong>24-Hour Change &amp; Cancellation Policy:</strong> Online edits and cancellations lock 24 hours before your scheduled arrival window.</div>
         </div>
 
         ${customer.notes ? `<div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px; margin-bottom: 18px; font-size: 13px;"><strong>Your Notes:</strong> ${escapeHtml(customer.notes)}</div>` : ''}
+
+        ${customerCancelUrl ? `<div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px; font-size: 13px; color: #7F1D1D; line-height: 1.5;">
+          <div style="font-weight: 800; color: #991B1B; margin-bottom: 4px;">${recurrence.isRecurring ? 'Need to Skip Your Upcoming Visit?' : 'Need to Cancel This Appointment?'}</div>
+          <p style="margin: 0 0 10px; color: #7F1D1D;">
+            ${recurrence.isRecurring
+              ? 'You can skip <strong>1 single upcoming visit</strong> online anytime more than 24 hours before arrival &mdash; all future recurring visits stay scheduled automatically. To cancel multiple specific dates or end your recurring plan, please call <strong>(318) 564-4360</strong>.'
+              : 'You can cancel this appointment online anytime more than 24 hours before arrival. Within 24 hours of your scheduled arrival window, online cancellation is locked &mdash; please call <strong>(318) 564-4360</strong>.'}
+          </p>
+          <a href="${escapeHtml(customerCancelUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #FFFFFF; color: #B91C1C; border: 1.5px solid #F87171; text-decoration: none; font-weight: 700; font-size: 13px; padding: 8px 14px; border-radius: 7px;">${recurrence.isRecurring ? 'Skip Single Upcoming Visit' : 'Cancel Appointment'}</a>
+        </div>` : ''}
 
         <p style="margin: 0 0 14px; font-size: 14px; color: #334155; line-height: 1.5;">
           ${isOvernight ? 'To confirm your tentative overnight request and coordinate access, please call or text <strong>(318) 564-4360</strong> or reply directly to' : 'Need to reschedule your date/time or have a question? Call or text us at <strong>(318) 564-4360</strong> or reply directly to'} <a href="mailto:${escapeHtml(ownerEmail)}">${escapeHtml(ownerEmail)}</a>.
@@ -2747,6 +2804,7 @@ export function buildAutomatedEmailContent(
     icsContent,
     mailtoUrl,
     finishEarlyUrl,
+    customerCancelUrl,
     ownerCalendarUrl,
     customerCalendarUrl,
     customerConfirmation: {
@@ -2756,6 +2814,156 @@ export function buildAutomatedEmailContent(
       textBody: customerTextBody,
       htmlBody: customerHtmlBody
     }
+  };
+}
+
+/**
+ * Builds Owner Cancellation Alert + Customer Cancellation Receipt emails when a customer
+ * cancels a one-time appointment or skips a single upcoming recurring visit online.
+ */
+function buildCustomerCancellationEmails(tokenPayload, targetDate, { ownerEmail = DEFAULT_OWNER_EMAIL, isRecurring = false } = {}) {
+  const safeOwnerEmail = sanitizeMailHeaderValue(ownerEmail);
+  const safeCustomerEmail = sanitizeMailHeaderValue(tokenPayload.custEmail || '');
+  const ref = String(tokenPayload.ref || '');
+  const dateFormatted = formatReadableDate(targetDate);
+  const windowRange = `${formatMinutesAsTime(tokenPayload.startMin)} – ${formatMinutesAsTime(tokenPayload.endMin)}`;
+  const serviceLabel = String(tokenPayload.svc || 'Cleaning Service');
+  const custName = String(tokenPayload.custName || 'Customer');
+  const custPhone = String(tokenPayload.custPhone || 'Not provided');
+  const freqLabel = getFrequencyDisplayLabel(tokenPayload.freq || 'onetime', /commercial/i.test(serviceLabel));
+  const [y, m, d] = targetDate.split('-').map(Number);
+  const ownerGcalDayUrl = `https://calendar.google.com/calendar/r/day/${y}/${m}/${d}`;
+
+  const ownerSubject = sanitizeMailHeaderValue(
+    isRecurring
+      ? `[CUSTOMER SKIPPED SINGLE VISIT] #${ref} — ${dateFormatted} (${windowRange})`
+      : `[CUSTOMER CANCELED APPOINTMENT] #${ref} — ${dateFormatted} (${windowRange})`
+  );
+
+  const ownerTextBody = [
+    isRecurring
+      ? `SMARTS PRO SOLUTIONS — CUSTOMER SKIPPED SINGLE RECURRING VISIT`
+      : `SMARTS PRO SOLUTIONS — CUSTOMER CANCELED APPOINTMENT`,
+    `Reference ID:   ${ref}`,
+    `Action Type:    ${isRecurring ? 'Single Visit Skipped Only (Future Recurring Visits Preserved)' : 'One-Time Appointment Canceled'}`,
+    `Date Cleared:   ${dateFormatted} (${targetDate})`,
+    `Freed Window:   ${windowRange}`,
+    `Service:        ${serviceLabel}`,
+    `Schedule:       ${freqLabel}`,
+    `Customer:       ${custName}`,
+    `Phone:          ${custPhone}`,
+    `Email:          ${safeCustomerEmail || 'Not provided'}`,
+    `Google Calendar:${ownerGcalDayUrl}`,
+    ``,
+    isRecurring
+      ? `Only ${dateFormatted} was removed from Google Calendar. All other future recurring dates remain scheduled. The cleared window is now open on smartsprosolutions.com.`
+      : `This appointment has been removed from Google Calendar and the time window is now open on smartsprosolutions.com.`
+  ].join('\n');
+
+  const ownerHtmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 640px; margin: 0 auto; color: #0B1E3A; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+      <div style="background: #991B1B; color: #FFFFFF; padding: 18px 24px;">
+        <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #FECACA; font-weight: 800;">
+          Smarts Pro Solutions &bull; Customer Self-Cancellation Alert
+        </div>
+        <h2 style="margin: 6px 0 0; font-size: 20px;">
+          ${isRecurring ? 'Single Recurring Visit Skipped' : 'Appointment Canceled by Customer'}
+        </h2>
+        <div style="margin-top: 6px; font-size: 13px; color: #FEE2E2;">
+          Reference ID: <strong>${escapeHtml(ref)}</strong>
+        </div>
+      </div>
+      <div style="padding: 22px 24px; font-size: 14px; line-height: 1.55;">
+        <div style="background: #FEF2F2; border: 1px solid #FECACA; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;">
+          <div><strong>Cleared Date:</strong> ${escapeHtml(dateFormatted)} (${escapeHtml(targetDate)})</div>
+          <div style="margin-top: 4px;"><strong>Freed Time Block:</strong> ${escapeHtml(windowRange)}</div>
+          <div style="margin-top: 4px;"><strong>Scope:</strong> ${isRecurring ? 'Single occurrence removed ONLY — future recurring visits kept intact.' : 'One-time appointment removed and time slot re-opened.'}</div>
+        </div>
+        <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 14px;">
+          <tr><td style="padding: 5px 0; color: #64748B; width: 130px;">Customer:</td><td style="padding: 5px 0; font-weight: 700;">${escapeHtml(custName)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #64748B;">Phone:</td><td style="padding: 5px 0; font-weight: 700;">${escapeHtml(custPhone)}</td></tr>
+          <tr><td style="padding: 5px 0; color: #64748B;">Email:</td><td style="padding: 5px 0;">${escapeHtml(safeCustomerEmail || 'Not provided')}</td></tr>
+          <tr><td style="padding: 5px 0; color: #64748B;">Service:</td><td style="padding: 5px 0;">${escapeHtml(serviceLabel)} (${escapeHtml(freqLabel)})</td></tr>
+        </table>
+        <a href="${escapeHtml(ownerGcalDayUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #0066CC; color: #FFFFFF; text-decoration: none; font-weight: 700; font-size: 13px; padding: 9px 16px; border-radius: 7px;">Open Day in Google Calendar &rarr;</a>
+      </div>
+    </div>
+  `.trim();
+
+  const customerSubject = sanitizeMailHeaderValue(
+    isRecurring
+      ? `Single Visit Skipped — Smarts Pro Solutions (#${ref})`
+      : `Appointment Canceled — Smarts Pro Solutions (#${ref})`
+  );
+
+  const customerFirst = custName.split(/\s+/)[0] || 'there';
+  const customerTextBody = [
+    `Hi ${customerFirst},`,
+    ``,
+    isRecurring
+      ? `This email confirms that your single upcoming cleaning visit with Smarts Pro Solutions has been skipped:`
+      : `This email confirms that your cleaning appointment with Smarts Pro Solutions has been canceled:`,
+    ``,
+    `Reference ID:   ${ref}`,
+    `Date Removed:   ${dateFormatted} (${targetDate})`,
+    `Time Block:     ${windowRange}`,
+    `Service:        ${serviceLabel}`,
+    ``,
+    isRecurring
+      ? `IMPORTANT: Only ${dateFormatted} was skipped. All of your other future recurring visits (${freqLabel}) remain scheduled as planned. To cancel multiple dates, pause, or end your recurring plan, please call (318) 564-4360.`
+      : `No online payment was collected. Whenever you are ready to book a new date, visit https://www.smartsprosolutions.com or call (318) 564-4360.`,
+    ``,
+    `Thank you,`,
+    `Smarts Pro Solutions · (318) 564-4360`
+  ].join('\n');
+
+  const customerHtmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 640px; margin: 0 auto; color: #0B1E3A; border: 1px solid #E2E8F0; border-radius: 12px; overflow: hidden;">
+      <div style="background: #0B1E3A; color: #FFFFFF; padding: 18px 24px;">
+        <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #7CC544; font-weight: 700;">
+          Smarts Pro Solutions &bull; Schedule Update Confirmation
+        </div>
+        <h2 style="margin: 6px 0 0; font-size: 20px;">
+          ${isRecurring ? 'Your Single Visit Has Been Skipped' : 'Your Appointment Has Been Canceled'}
+        </h2>
+        <div style="margin-top: 6px; font-size: 13px; color: #CBD5E1;">
+          Reference ID: <strong>${escapeHtml(ref)}</strong>
+        </div>
+      </div>
+      <div style="padding: 22px 24px; font-size: 14px; line-height: 1.55; color: #1E293B;">
+        <p style="margin: 0 0 14px;">Hi <strong>${escapeHtml(customerFirst)}</strong>, this confirms your online cancellation request:</p>
+        <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;">
+          <div><strong>Date Removed:</strong> ${escapeHtml(dateFormatted)}</div>
+          <div style="margin-top: 4px;"><strong>Time Block:</strong> ${escapeHtml(windowRange)}</div>
+          <div style="margin-top: 4px;"><strong>Service:</strong> ${escapeHtml(serviceLabel)}</div>
+        </div>
+        ${isRecurring
+          ? `<div style="background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 8px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; color: #1E3A8A;">
+              <strong>Recurring Plan Still Active:</strong> Only <strong>${escapeHtml(dateFormatted)}</strong> was skipped. All future ${escapeHtml(freqLabel)} visits remain scheduled automatically. Need to skip multiple specific dates or end your recurring plan? Call <strong>(318) 564-4360</strong>.
+            </div>`
+          : `<p style="margin: 0 0 14px;">No online payment was collected. Ready to pick a new date anytime? Visit <a href="https://www.smartsprosolutions.com">smartsprosolutions.com</a> or call <strong>(318) 564-4360</strong>.</p>`}
+        <p style="margin: 0; font-size: 13px; color: #64748B;">Questions? Call or text <strong>(318) 564-4360</strong> or reply to <a href="mailto:${escapeHtml(safeOwnerEmail)}">${escapeHtml(safeOwnerEmail)}</a>.</p>
+      </div>
+    </div>
+  `.trim();
+
+  return {
+    ownerEmail: {
+      to: safeOwnerEmail,
+      replyTo: safeCustomerEmail || safeOwnerEmail,
+      subject: ownerSubject,
+      textBody: ownerTextBody,
+      htmlBody: ownerHtmlBody
+    },
+    customerEmail: safeCustomerEmail
+      ? {
+          to: safeCustomerEmail,
+          replyTo: safeOwnerEmail,
+          subject: customerSubject,
+          textBody: customerTextBody,
+          htmlBody: customerHtmlBody
+        }
+      : null
   };
 }
 
@@ -2867,6 +3075,14 @@ async function assertWebhookJsonSuccess(
       if (expectedFinishEarlyScope === 'single_day_cleared' && (!parsed || parsed.scope !== 'single_day_cleared')) {
         throw new Error(
           `${label} is running an outdated deployment (pre-v9) without single-day cancellation support. Open Manage deployments -> Edit -> New version`
+        );
+      }
+      if (
+        expectedFinishEarlyScope === 'customer_single_day_canceled' &&
+        (!parsed || parsed.scope !== 'customer_single_day_canceled')
+      ) {
+        throw new Error(
+          `${label} is running an outdated deployment (pre-v12) without customer cancellation support. Open Manage deployments -> Edit -> New version`
         );
       }
       if (parsed && parsed.scope && parsed.scope !== expectedFinishEarlyScope) {
@@ -3022,7 +3238,56 @@ async function defaultMailTransport(emailPackage, validatedRecord, referenceCode
 async function defaultCalendarActionTransport(payload) {
   const webhookUrl = process.env.EMAIL_WEBHOOK_URL;
   const webhookSecret = process.env.EMAIL_WEBHOOK_SECRET || '';
+  const resendApiKey = process.env.RESEND_API_KEY;
+  const resendFrom = process.env.RESEND_FROM_EMAIL || 'Smarts Pro Website <onboarding@resend.dev>';
+  const actionName = String(payload?.action || 'finishEarly');
+
   if (!webhookUrl) {
+    // Resend-only host fallback for customerCancel: deliver owner & customer cancellation emails
+    if (actionName === 'customerCancel' && resendApiKey && payload?.ownerEmail) {
+      const ownerRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json'
+        },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          from: sanitizeMailHeaderValue(resendFrom),
+          to: [payload.ownerEmail.to],
+          reply_to: payload.ownerEmail.replyTo,
+          subject: payload.ownerEmail.subject,
+          text: payload.ownerEmail.textBody,
+          html: payload.ownerEmail.htmlBody
+        })
+      });
+      if (!ownerRes.ok) {
+        throw new Error(`Mail provider returned HTTP ${ownerRes.status}`);
+      }
+      if (payload.customerEmail && payload.customerEmail.to) {
+        try {
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json'
+            },
+            signal: AbortSignal.timeout(12000),
+            body: JSON.stringify({
+              from: sanitizeMailHeaderValue(resendFrom),
+              to: [payload.customerEmail.to],
+              reply_to: payload.customerEmail.replyTo,
+              subject: payload.customerEmail.subject,
+              text: payload.customerEmail.textBody,
+              html: payload.customerEmail.htmlBody
+            })
+          });
+        } catch {
+          // Best-effort customer cancellation receipt on Resend sandbox
+        }
+      }
+      return { delivered: true, provider: 'resend' };
+    }
     return { delivered: false, reason: 'NO_CALENDAR_WEBHOOK_CONFIGURED' };
   }
   if (!isSafeWebhookUrl(webhookUrl)) {
@@ -3030,7 +3295,6 @@ async function defaultCalendarActionTransport(payload) {
   }
 
   const timestamp = String(Math.floor(Date.now() / 1000));
-  const actionName = String(payload?.action || 'finishEarly');
   const refCode = String(payload?.referenceCode || '');
   const isCancelSeries = Boolean(payload?.cancelSeries);
   const isClearSingleDay = Boolean(payload?.clearSingleDay || (payload?.releaseAll && !isCancelSeries));
@@ -3046,7 +3310,14 @@ async function defaultCalendarActionTransport(payload) {
           clearSingleDay: isClearSingleDay,
           releaseAll: isCancelSeries
         }
-      : { ...payload };
+      : actionName === 'customerCancel'
+        ? {
+            ...payload,
+            cancelSeries: false,
+            clearSingleDay: true,
+            releaseAll: false
+          }
+        : { ...payload };
   const webhookAuth = webhookSecret
     ? {
         ts: timestamp,
@@ -3082,7 +3353,9 @@ async function defaultCalendarActionTransport(payload) {
         : isClearSingleDay
           ? 'single_day_cleared'
           : 'single_day_shortened'
-      : '';
+      : actionName === 'customerCancel'
+        ? 'customer_single_day_canceled'
+        : '';
   await assertWebhookJsonSuccess(response, 'Calendar webhook', {
     expectedFinishEarlyScope
   });
@@ -3834,6 +4107,39 @@ export function createIntakeService({
     return `${siteOrigin}/api/finish-early?token=${encodeURIComponent(token)}`;
   }
 
+  function buildCustomerCancelBundle(record, referenceCode, headers) {
+    const siteOrigin = resolvePublicSiteOrigin(headers);
+    const freq = String(record.quote?.frequency || 'onetime').trim().toLowerCase();
+    const isRecurring = isRecurringBookingFrequency(freq);
+    const ttlMs = isRecurring ? 180 * 24 * 60 * 60 * 1000 : 2 * 24 * 60 * 60 * 1000;
+    const expMs = Date.parse(`${record.appointment.preferredDate}T23:59:59Z`) + ttlMs;
+    const serviceLabel =
+      record.quote?.serviceCategory === 'commercial'
+        ? SERVICE_DISPLAY_LABELS.commercial
+        : SERVICE_DISPLAY_LABELS[record.quote?.serviceType] || SERVICE_DISPLAY_LABELS.standard;
+    const cancelToken = createCustomerCancelToken(
+      {
+        v: 1,
+        ref: referenceCode,
+        date: record.appointment.preferredDate,
+        freq,
+        slotId: record.appointment.preferredWindow,
+        startMin: record.appointment.startMinutes,
+        endMin: record.appointment.endMinutes,
+        svc: String(serviceLabel || 'Cleaning Service').slice(0, 64),
+        custName: String(record.customer?.fullName || '').slice(0, 80),
+        custEmail: String(record.customer?.email || '').slice(0, 120),
+        custPhone: String(record.customer?.phone || '').slice(0, 30),
+        exp: expMs
+      },
+      resolveEffectiveSecret()
+    );
+    return {
+      cancelToken,
+      customerCancelUrl: `${siteOrigin}/api/cancel-appointment?token=${encodeURIComponent(cancelToken)}`
+    };
+  }
+
   async function processEstimateRequest({ rawBody, headers = {}, clientIp = '127.0.0.1' }) {
     const now = nowFn();
     const nowMs = now.getTime();
@@ -4339,8 +4645,10 @@ export function createIntakeService({
       ? verifiedUpdate.ref
       : `SPS-${randomBytes(5).toString('hex').toUpperCase()}`;
     const finishEarlyUrl = buildFinishEarlyConfirmationUrl(record, referenceCode, headers);
+    const { cancelToken, customerCancelUrl } = buildCustomerCancelBundle(record, referenceCode, headers);
     const emailPackage = buildAutomatedEmailContent(record, referenceCode, ownerEmail, {
-      finishEarlyUrl
+      finishEarlyUrl,
+      customerCancelUrl
     });
 
     const verifiedEstimateSummary = {
@@ -4516,6 +4824,7 @@ export function createIntakeService({
       isUpdated: Boolean(verifiedUpdate),
       updateCount: record.updateCount || 0,
       updateToken,
+      cancelToken,
       editSessionExpiresAtMs,
       message: verifiedUpdate
         ? `Updated appointment receipt (#${record.updateCount || 1}, Ref: ${referenceCode}) and ${record.appointment.preferredDateFormatted} (${record.appointment.preferredWindowShort}) schedule have been emailed to Smarts Pro Solutions and your email address.`
@@ -5169,6 +5478,507 @@ export function createIntakeService({
     };
   }
 
+  function resolveCustomerCancelState(tokenPayload, nowMs, requestedDate = '') {
+    const businessNow = getBusinessTimeParts(new Date(nowMs));
+    const freq = String(tokenPayload.freq || 'onetime').trim().toLowerCase();
+    const isRecurring = isRecurringBookingFrequency(freq);
+    const canceledEntry = canceledBookings.get(tokenPayload.ref);
+    const localEntry = localBookings.get(tokenPayload.ref);
+
+    if (canceledEntry && canceledEntry.cancelSeries) {
+      return {
+        ok: false,
+        code: 'ALREADY_CANCELED',
+        isRecurring,
+        targetDate: tokenPayload.date,
+        message: 'This appointment has already been canceled.'
+      };
+    }
+
+    if (isRecurring) {
+      // Enforce single-upcoming-skip limit: if a future/current date on this recurring plan was
+      // already skipped online, direct customer to call for multi-date or plan-level changes.
+      const existingFutureSkips = [];
+      if (canceledEntry && canceledEntry.clearedDates) {
+        for (const d of canceledEntry.clearedDates) {
+          if (d >= businessNow.isoDate) existingFutureSkips.push(d);
+        }
+      }
+      if (localEntry && localEntry.skippedDates) {
+        for (const d of localEntry.skippedDates) {
+          if (d >= businessNow.isoDate && !existingFutureSkips.includes(d)) {
+            existingFutureSkips.push(d);
+          }
+        }
+      }
+      if (existingFutureSkips.length > 0) {
+        existingFutureSkips.sort();
+        return {
+          ok: false,
+          code: 'SINGLE_SKIP_LIMIT_REACHED',
+          isRecurring: true,
+          targetDate: existingFutureSkips[0],
+          message: `You have already skipped your upcoming visit (${formatReadableDate(existingFutureSkips[0])}) online. To cancel multiple dates or change your recurring plan, please call (318) 564-4360.`
+        };
+      }
+
+      const upcomingDates = computeUpcomingRecurringDates(tokenPayload.date, freq, businessNow.isoDate, 12);
+      const nextDate = upcomingDates[0] || '';
+      if (!nextDate) {
+        return {
+          ok: false,
+          code: 'APPOINTMENT_PASSED',
+          isRecurring: true,
+          targetDate: tokenPayload.date,
+          message: 'No upcoming visit was found for this appointment. Please call (318) 564-4360 for assistance.'
+        };
+      }
+      if (requestedDate && requestedDate !== nextDate) {
+        return {
+          ok: false,
+          code: 'INVALID_TARGET_DATE',
+          isRecurring: true,
+          targetDate: nextDate,
+          message: `Online self-service can only skip your single next upcoming visit (${formatReadableDate(nextDate)}). To adjust other dates or cancel your recurring plan, please call (318) 564-4360.`
+        };
+      }
+      const apptStartMs = Date.parse(getCentralIsoForDateAndMinutes(nextDate, tokenPayload.startMin));
+      if (Number.isFinite(apptStartMs) && nowMs > apptStartMs - CUSTOMER_CANCEL_CUTOFF_MS) {
+        return {
+          ok: false,
+          code: 'CANCEL_WINDOW_CLOSED_24H',
+          isRecurring: true,
+          targetDate: nextDate,
+          message: `Online cancellation locked: ${formatReadableDate(nextDate)} (${formatMinutesAsTime(tokenPayload.startMin)}) is within 24 hours of arrival. Please call Smarts Pro Solutions at (318) 564-4360.`
+        };
+      }
+      return { ok: true, isRecurring: true, targetDate: nextDate };
+    }
+
+    // One-time / Turnover / Overnight appointment
+    const targetDate = tokenPayload.date;
+    if (canceledEntry && canceledEntry.clearedDates && canceledEntry.clearedDates.has(targetDate)) {
+      return {
+        ok: false,
+        code: 'ALREADY_CANCELED',
+        isRecurring: false,
+        targetDate,
+        message: 'This appointment has already been canceled.'
+      };
+    }
+    if (requestedDate && requestedDate !== targetDate) {
+      return {
+        ok: false,
+        code: 'INVALID_TARGET_DATE',
+        isRecurring: false,
+        targetDate,
+        message: 'Requested cancellation date does not match this appointment.'
+      };
+    }
+    const apptStartMs = Date.parse(getCentralIsoForDateAndMinutes(targetDate, tokenPayload.startMin));
+    if (Number.isFinite(apptStartMs) && nowMs > apptStartMs - CUSTOMER_CANCEL_CUTOFF_MS) {
+      return {
+        ok: false,
+        code: 'CANCEL_WINDOW_CLOSED_24H',
+        isRecurring: false,
+        targetDate,
+        message: `Online cancellation locked: ${formatReadableDate(targetDate)} (${formatMinutesAsTime(tokenPayload.startMin)}) is within 24 hours of arrival. Please call Smarts Pro Solutions at (318) 564-4360.`
+      };
+    }
+    return { ok: true, isRecurring: false, targetDate };
+  }
+
+  /**
+   * Renders a strict-CSP HTML confirmation page for the customer's email cancellation link.
+   * Performs zero mutations on GET (immune to email link scanners).
+   */
+  function renderCustomerCancelPage(token, { clientIp = '' } = {}) {
+    const nowMs = nowFn().getTime();
+    const verification = verifyCustomerCancelToken(token, resolveEffectiveSecret(), nowMs);
+    if (!verification.ok && clientIp) {
+      const probeLimit = checkRateLimit(`cancel-get-bad:${clientIp}`, nowMs, Math.max(15, rateLimitMax * 3));
+      if (!probeLimit.allowed) {
+        return {
+          status: 429,
+          headers: { 'Retry-After': String(probeLimit.retryAfterSeconds) },
+          html: '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="referrer" content="no-referrer"><title>Too Many Requests</title></head><body><main><h1>Too Many Requests</h1><p>Please wait a few minutes before trying again.</p></main></body></html>'
+        };
+      }
+    }
+
+    const cspMeta =
+      "default-src 'none'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'";
+
+    let cardHtml = '';
+    if (!verification.ok) {
+      cardHtml = `
+      <div class="finish-early-card is-error">
+        <div class="finish-early-kicker">Smarts Pro Solutions</div>
+        <h1>Cancellation Link Unavailable</h1>
+        <p class="finish-early-copy">${escapeHtml(verification.message)}</p>
+        <div class="finish-early-footer">
+          <a href="tel:3185644360">Call (318) 564-4360</a>
+          <span class="finish-early-footer-sep" aria-hidden="true">&middot;</span>
+          <a href="/">Return to smartsprosolutions.com</a>
+        </div>
+      </div>`;
+    } else {
+      const p = verification.payload;
+      const stateCheck = resolveCustomerCancelState(p, nowMs);
+      const targetDate = stateCheck.targetDate || p.date;
+      const dateReadable = formatReadableDate(targetDate);
+      const windowLabel = `${formatMinutesAsTime(p.startMin)} – ${formatMinutesAsTime(p.endMin)}`;
+      const serviceLabel = String(p.svc || 'Cleaning Service');
+      const freqLabel = getFrequencyDisplayLabel(p.freq || 'onetime', /commercial/i.test(serviceLabel));
+      const isRecurring = Boolean(stateCheck.isRecurring);
+
+      const summaryHtml = `
+        <div class="finish-early-summary">
+          <div class="finish-early-row"><span>Reference ID</span><strong>${escapeHtml(p.ref)}</strong></div>
+          <div class="finish-early-row"><span>Service</span><strong>${escapeHtml(serviceLabel)}</strong></div>
+          <div class="finish-early-row"><span>Schedule</span><strong>${escapeHtml(freqLabel)}</strong></div>
+          <div class="finish-early-row"><span>${isRecurring ? 'Upcoming Visit Date' : 'Appointment Date'}</span><strong>${escapeHtml(dateReadable)}</strong></div>
+          <div class="finish-early-row"><span>Time Block</span><strong>${escapeHtml(windowLabel)}</strong></div>
+        </div>`;
+
+      if (!stateCheck.ok && stateCheck.code === 'CANCEL_WINDOW_CLOSED_24H') {
+        cardHtml = `
+      <div class="finish-early-card is-error" id="cancel-appointment-card">
+        <div class="finish-early-kicker">24-Hour Cancellation Policy</div>
+        <h1>Online Cancellation Is Locked</h1>
+        ${summaryHtml}
+        <div class="cancel-policy-locked-card" role="alert">
+          <strong class="cancel-policy-locked-title">Within 24 Hours of Scheduled Arrival</strong>
+          <p class="cancel-policy-locked-copy">
+            Online cancellations close 24 hours before your scheduled time window so our cleaning crew can plan routes accurately. Please call or text <a href="tel:3185644360">(318) 564-4360</a> for immediate assistance.
+          </p>
+        </div>
+        <div class="finish-early-footer">
+          <a href="tel:3185644360">Call (318) 564-4360</a>
+          <span class="finish-early-footer-sep" aria-hidden="true">&middot;</span>
+          <a href="/">Return to smartsprosolutions.com</a>
+        </div>
+      </div>`;
+      } else if (!stateCheck.ok) {
+        cardHtml = `
+      <div class="finish-early-card" id="cancel-appointment-card">
+        <div class="finish-early-kicker">Schedule Status</div>
+        <h1>${stateCheck.code === 'SINGLE_SKIP_LIMIT_REACHED' ? 'Upcoming Visit Already Skipped' : 'Appointment Already Canceled'}</h1>
+        ${summaryHtml}
+        <p class="finish-early-copy">${escapeHtml(stateCheck.message)}</p>
+        <div class="finish-early-footer">
+          <a href="tel:3185644360">Call (318) 564-4360</a>
+          <span class="finish-early-footer-sep" aria-hidden="true">&middot;</span>
+          <a href="/">Return to smartsprosolutions.com</a>
+        </div>
+      </div>`;
+      } else {
+        cardHtml = `
+      <div class="finish-early-card" id="cancel-appointment-card" data-cancel-token="${escapeHtml(token.trim())}" data-target-date="${escapeHtml(targetDate)}" data-is-recurring="${isRecurring ? 'true' : 'false'}">
+        <div class="finish-early-kicker">${isRecurring ? 'Recurring Plan · Single-Visit Skip' : 'Appointment Cancellation'}</div>
+        <h1>${isRecurring ? 'Skip Your Next Single Visit?' : 'Cancel Your Cleaning Appointment?'}</h1>
+        <p class="finish-early-copy">
+          ${isRecurring
+            ? `Review the upcoming visit below. Confirming will skip <strong>${escapeHtml(dateReadable)} only</strong> and keep all other future recurring visits scheduled automatically.`
+            : `Review your appointment below. Confirming will cancel your booking for <strong>${escapeHtml(dateReadable)}</strong> and send a cancellation receipt to your email.`}
+        </p>
+        ${summaryHtml}
+        ${isRecurring
+          ? `<div class="cancel-recurring-callout">
+              <strong>Need to cancel multiple dates or end your recurring plan?</strong>
+              Online self-service skips 1 upcoming visit only (&gt;24 hours before arrival). For multiple specific dates, pauses, or full plan cancellations, call <a href="tel:3185644360">(318) 564-4360</a>.
+            </div>`
+          : ''}
+        <div id="cancel-appointment-status" class="intake-status-banner is-hidden" role="status" aria-live="polite"></div>
+        <div id="cancel-appointment-actions" class="finish-early-actions">
+          <button type="button" class="btn intake-cancel-btn" id="btn-customer-cancel">${isRecurring ? 'Skip This Single Visit' : 'Cancel Appointment'}</button>
+          <button type="button" class="btn btn-outline intake-cancel-keep-btn is-hidden" id="btn-customer-cancel-keep">Keep Appointment</button>
+        </div>
+        <div class="finish-early-footer">
+          <a href="tel:3185644360">Questions? Call (318) 564-4360</a>
+          <span class="finish-early-footer-sep" aria-hidden="true">&middot;</span>
+          <a href="/">Back to smartsprosolutions.com</a>
+        </div>
+      </div>`;
+      }
+    }
+
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="${cspMeta}">
+  <title>Manage Appointment — Smarts Pro Solutions</title>
+  <link rel="stylesheet" href="/assets/css/fonts.css">
+  <link rel="stylesheet" href="/assets/css/styles.css">
+  <link rel="stylesheet" href="/assets/css/security.css">
+</head>
+<body class="finish-early-body">
+  <main class="finish-early-main">
+    ${cardHtml}
+  </main>
+  <script src="/assets/js/api.js"></script>
+  <script src="/assets/js/cancel-appointment.js"></script>
+</body>
+</html>`;
+
+    return {
+      status: verification.ok ? 200 : 400,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'X-Robots-Tag': 'noindex, nofollow'
+      },
+      html
+    };
+  }
+
+  /**
+   * Executes a confirmed customer self-cancellation (POST /api/cancel-appointment).
+   * Enforces same-origin headers, signed customer_cancel token, 24-hour Central Time cutoff,
+   * single-occurrence deletion ONLY (never wipes recurring series), and notifies owner + customer.
+   */
+  async function processCustomerCancelRequest({ rawBody, headers = {}, clientIp = '127.0.0.1' }) {
+    const nowMs = nowFn().getTime();
+
+    const originCheck = validateSameOriginHeaders(headers);
+    if (!originCheck.ok) {
+      return {
+        status: originCheck.status,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: originCheck.code, message: originCheck.message }
+      };
+    }
+
+    const contentType = String(headers['content-type'] || '').toLowerCase();
+    if (!contentType.startsWith('application/json')) {
+      return {
+        status: 415,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Content-Type must be application/json.' }
+      };
+    }
+
+    const byteLength = Buffer.byteLength(rawBody || '', 'utf8');
+    if (byteLength === 0 || byteLength > 4096) {
+      return {
+        status: byteLength === 0 ? 400 : 413,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: 'INVALID_BODY', message: 'Invalid cancellation request size.' }
+      };
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      return {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: 'INVALID_JSON', message: 'Malformed JSON body.' }
+      };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || hasDangerousKeys(parsed)) {
+      return {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: 'INVALID_PAYLOAD', message: 'Invalid cancellation request payload.' }
+      };
+    }
+
+    const allowedKeys = new Set(['token', 'targetDate']);
+    for (const key of Object.keys(parsed)) {
+      if (!allowedKeys.has(key)) {
+        return {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' },
+          body: { success: false, code: 'UNKNOWN_FIELD', message: `Unexpected field "${key}".` }
+        };
+      }
+    }
+
+    const tokenCheck = verifyCustomerCancelToken(parsed.token, resolveEffectiveSecret(), nowMs);
+    if (!tokenCheck.ok) {
+      const badLimit = checkRateLimit(
+        `cancel-bad:${clientIp}`,
+        nowMs,
+        CUSTOMER_CANCEL_BAD_TOKEN_RATE_LIMIT_MAX
+      );
+      if (!badLimit.allowed) {
+        return {
+          status: 429,
+          headers: { 'Cache-Control': 'no-store', 'Retry-After': String(badLimit.retryAfterSeconds) },
+          body: {
+            success: false,
+            code: 'RATE_LIMITED',
+            message: 'Too many cancellation attempts. Please wait a few minutes or call (318) 564-4360.'
+          }
+        };
+      }
+      return {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: tokenCheck.code, message: tokenCheck.message }
+      };
+    }
+
+    const tokenPayload = tokenCheck.payload;
+    const cancelRate = checkRateLimit(
+      `cancel-ok:${clientIp}:${tokenPayload.ref}`,
+      nowMs,
+      CUSTOMER_CANCEL_RATE_LIMIT_MAX
+    );
+    if (!cancelRate.allowed) {
+      return {
+        status: 429,
+        headers: { 'Cache-Control': 'no-store', 'Retry-After': String(cancelRate.retryAfterSeconds) },
+        body: {
+          success: false,
+          code: 'RATE_LIMITED',
+          message: 'Too many cancellation requests. Please wait a few minutes or call (318) 564-4360.'
+        }
+      };
+    }
+
+    const requestedDate =
+      typeof parsed.targetDate === 'string' && parsed.targetDate.trim()
+        ? parsed.targetDate.trim()
+        : '';
+    if (requestedDate && !/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) {
+      return {
+        status: 400,
+        headers: { 'Cache-Control': 'no-store' },
+        body: { success: false, code: 'INVALID_TARGET_DATE', message: 'Invalid cancellation date format.' }
+      };
+    }
+
+    const stateCheck = resolveCustomerCancelState(tokenPayload, nowMs, requestedDate);
+    if (!stateCheck.ok) {
+      const status =
+        stateCheck.code === 'ALREADY_CANCELED' || stateCheck.code === 'SINGLE_SKIP_LIMIT_REACHED'
+          ? 409
+          : 400;
+      return {
+        status,
+        headers: { 'Cache-Control': 'no-store' },
+        body: {
+          success: false,
+          code: stateCheck.code,
+          date: stateCheck.targetDate || tokenPayload.date,
+          isRecurring: Boolean(stateCheck.isRecurring),
+          message: stateCheck.message
+        }
+      };
+    }
+
+    const targetDate = stateCheck.targetDate;
+    const isRecurring = Boolean(stateCheck.isRecurring);
+    const cancellationEmails = buildCustomerCancellationEmails(tokenPayload, targetDate, {
+      ownerEmail,
+      isRecurring
+    });
+
+    // 1. Confirm remote calendar + cancellation email dispatch FIRST (fail-closed if webhook configured)
+    let calendarSynced = false;
+    const actionTransport = calendarActionTransport || defaultCalendarActionTransport;
+    const requiresRemoteWebhookConfirm =
+      !calendarActionTransport && Boolean(process.env.EMAIL_WEBHOOK_URL);
+    try {
+      const webhookPayload = {
+        action: 'customerCancel',
+        referenceCode: tokenPayload.ref,
+        date: targetDate,
+        slotId: tokenPayload.slotId || '',
+        startMinutes: tokenPayload.startMin,
+        endMinutes: tokenPayload.endMin,
+        startIso: getCentralIsoForDateAndMinutes(targetDate, tokenPayload.startMin),
+        isRecurring,
+        clearSingleDay: true,
+        cancelSeries: false,
+        ownerEmail: cancellationEmails.ownerEmail,
+        customerEmail: cancellationEmails.customerEmail
+      };
+      const webhookRes = await actionTransport(webhookPayload);
+      calendarSynced = Boolean(webhookRes && webhookRes.delivered);
+      if (requiresRemoteWebhookConfirm && !calendarSynced) {
+        throw new Error('Calendar sync webhook did not confirm cancellation delivery.');
+      }
+      lastRemoteSyncAtMs = 0;
+    } catch (err) {
+      const errDetail = String(err && err.message ? err.message : '');
+      const isOutdatedScript = /outdated deployment|pre-v12|Manage deployments/i.test(errDetail);
+      const isNotFound = /did not find a matching Google Calendar event/i.test(errDetail);
+      return {
+        status: 502,
+        headers: { 'Cache-Control': 'no-store' },
+        body: {
+          success: false,
+          code: isOutdatedScript
+            ? 'OUTDATED_CALENDAR_SCRIPT'
+            : isNotFound
+              ? 'CALENDAR_EVENT_NOT_FOUND'
+              : 'CALENDAR_SYNC_FAILED',
+          message: isOutdatedScript
+            ? 'Online cancellation sync requires updating the Google Apps Script Web App deployment to the latest version (v12). Please call (318) 564-4360 to cancel right away.'
+            : isNotFound
+              ? `This appointment (${tokenPayload.ref}) was not found on Google Calendar for ${formatReadableDate(targetDate)}. Please call (318) 564-4360 to confirm.`
+              : 'Could not confirm cancellation with our calendar service right now. Please try again or call (318) 564-4360.'
+        }
+      };
+    }
+
+    // 2. Record tombstone & update local in-memory booking hold (preserve future recurring visits!)
+    pruneExpiredState(nowMs);
+    const prevCanceled = canceledBookings.get(tokenPayload.ref);
+    const clearedDates = prevCanceled ? new Set(prevCanceled.clearedDates) : new Set();
+    clearedDates.add(targetDate);
+    canceledBookings.set(tokenPayload.ref, {
+      canceledAtMs: nowMs,
+      cancelSeries: Boolean(!isRecurring || prevCanceled?.cancelSeries),
+      clearedDates
+    });
+
+    const existingLocal = localBookings.get(tokenPayload.ref);
+    if (existingLocal) {
+      if (isRecurring) {
+        if (!existingLocal.skippedDates) existingLocal.skippedDates = new Set();
+        existingLocal.skippedDates.add(targetDate);
+        if (existingLocal.dateEndOverrides) existingLocal.dateEndOverrides.delete(targetDate);
+      } else {
+        localBookings.delete(tokenPayload.ref);
+      }
+    }
+
+    // 3. Remove matching cached remote busy interval for targetDate ONLY
+    remoteBusyIntervals = remoteBusyIntervals.filter((item) => {
+      if (item.date !== targetDate) return true;
+      return !intervalsOverlap(tokenPayload.startMin, tokenPayload.endMin, item.startMinutes, item.endMinutes);
+    });
+
+    const dateFormatted = formatReadableDate(targetDate);
+    return {
+      status: 200,
+      headers: { 'Cache-Control': 'no-store' },
+      body: {
+        success: true,
+        code: isRecurring ? 'SINGLE_VISIT_SKIPPED' : 'APPOINTMENT_CANCELED',
+        referenceCode: tokenPayload.ref,
+        date: targetDate,
+        dateFormatted,
+        isRecurring,
+        remainingSeriesIntact: isRecurring,
+        calendarSynced,
+        message: isRecurring
+          ? `Your single visit on ${dateFormatted} (${formatMinutesAsTime(tokenPayload.startMin)} – ${formatMinutesAsTime(tokenPayload.endMin)}) has been skipped and confirmation emails have been sent. All future recurring visits remain scheduled.`
+          : `Your appointment on ${dateFormatted} (${formatMinutesAsTime(tokenPayload.startMin)} – ${formatMinutesAsTime(tokenPayload.endMin)}) has been canceled and confirmation emails have been sent.`
+      }
+    };
+  }
+
   function checkCalendarAvailabilityRateLimit(
     clientIp = '127.0.0.1',
     maxLimit = CALENDAR_AVAILABILITY_RATE_LIMIT_MAX
@@ -5192,7 +6002,9 @@ export function createIntakeService({
     checkCalendarAvailabilityRateLimit,
     processEstimateRequest,
     renderFinishEarlyPage,
-    processFinishEarlyRequest
+    processFinishEarlyRequest,
+    renderCustomerCancelPage,
+    processCustomerCancelRequest
   });
 }
 

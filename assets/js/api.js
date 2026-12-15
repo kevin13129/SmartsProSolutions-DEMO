@@ -138,7 +138,7 @@
           fridge: Number(addons.fridge) || 0,
           fridgeDouble: Number(addons.fridgeDouble) || 0,
           oven: Number(addons.oven) || 0,
-          dishes: Number(addons.dishes) || 0,
+          dishes: Number(addons.dishes) > 0 ? 1 : 0,
           windows: Number(addons.windows) || 0,
           powerWashWindows: Number(addons.powerWashWindows) || 0,
           pets: Number(addons.pets) || 0
@@ -250,6 +250,57 @@
     }
   }
 
+  /**
+   * Submits a customer self-cancellation (one-time appointment cancel OR recurring single-visit skip)
+   * using the HMAC-signed customer cancel token. Enforces the server-side 24-hour cutoff.
+   */
+  async function confirmCustomerCancel(token, targetDate = '') {
+    if (!token || typeof token !== 'string' || typeof fetch !== 'function') {
+      return Object.freeze({
+        success: false,
+        code: 'INVALID_REQUEST',
+        message: 'Missing cancellation verification token.'
+      });
+    }
+
+    const requestBody = {
+      token: token.trim()
+    };
+    if (typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate.trim())) {
+      requestBody.targetDate = targetDate.trim();
+    }
+
+    try {
+      const response = await fetch('/api/cancel-appointment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        body: JSON.stringify(requestBody)
+      });
+
+      const result = await response.json().catch(() => ({
+        success: false,
+        code: 'INVALID_SERVER_RESPONSE',
+        message: 'Unexpected response from server.'
+      }));
+
+      return Object.freeze({
+        ...result,
+        httpStatus: response.status
+      });
+    } catch {
+      return Object.freeze({
+        success: false,
+        code: 'NETWORK_ERROR',
+        message: 'Network error while processing your cancellation. Please try again or call (318) 564-4360.'
+      });
+    }
+  }
+
   // Legacy submitBooking remains fail-closed so unvalidated callers never receive a fake confirmation.
   window.SmartsProBackend = Object.freeze({
     intakeAvailable: true,
@@ -257,6 +308,7 @@
     fetchCalendarAvailability,
     submitEstimateRequest,
     confirmFinishEarly,
+    confirmCustomerCancel,
     async submitBooking() {
       return Object.freeze({
         success: false,

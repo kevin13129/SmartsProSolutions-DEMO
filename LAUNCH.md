@@ -2,7 +2,7 @@
 
 Use this checklist before handing off changes or releasing to production. Leave any check unchecked (`[ ]`) until you have actually executed and observed it on the revision being released.
 
-Detailed security controls, Google Apps Script (`2026-12-v11`) setup, and the hosting/account checklist live in **[docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md)** and **[docs/SECURITY-BASELINE.md](docs/SECURITY-BASELINE.md)**.
+Detailed security controls, Google Apps Script (`2026-12-v12`) setup, and the hosting/account checklist live in **[docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md)** and **[docs/SECURITY-BASELINE.md](docs/SECURITY-BASELINE.md)**.
 
 ---
 
@@ -19,7 +19,7 @@ npm run test:browser
 *(If Chrome/Chromium is in a non-standard path, pass `CHROME_PATH=/path/to/chrome npm run test:browser`.)*
 
 - [ ] `npm run build` passes all tests in `tests/security.test.mjs` and writes only the approved files in `security/public-files.json` + `_headers` to `dist/`.
-- [ ] `npm run test:browser` passes all 4 headless Chromium suites (calculator/modal/mobile/fonts, CSP attack blocks, JS-disabled check, `/api/finish-early` strict CSP check).
+- [ ] `npm run test:browser` passes all 5 headless Chromium suites (calculator/modal/mobile/fonts, CSP attack blocks, JS-disabled check, `/api/finish-early` strict CSP check, `/api/cancel-appointment` strict CSP check).
 - [ ] No docs (`AGENTS.md`, `README.md`, `DESIGN.md`, `LAUNCH.md`, `docs/`), tests, `.env`, or `.map` files exist in `dist/`.
 - [ ] `npm run preview` serves `http://127.0.0.1:3000` cleanly without console errors or external asset requests.
 
@@ -44,7 +44,7 @@ npm run test:browser
 - [ ] **Residential / Move-In-Out / Airbnb (5-step flow):**
   - [ ] Step validation blocks advancing when required selections (Service Type, Residential Clean Tier / Move Property Type, 4 Home Info questions, Frequency) are missing.
   - [ ] Weekly & Per Turnover apply `$0` schedule fee; Bi-Weekly (`max($30, 12%)`), Monthly (`max($50, 20%)`), and One-Time (`max($65, 26%)`) scale properly.
-  - [ ] All 8 `"Starting from"` add-ons, Extra Living Room (`0–4`), Priority Focus Levels (`1–6`), and Service Details calculate cleanly with **zero customer-facing hours or `/hr` text**.
+  - [ ] All 6 active add-ons (including flat `$30` **Yes / No** Dishes with zero numerical value), Extra Living Room (`0–4`), and Extra Notes calculate cleanly with **zero customer-facing hours or `/hr` text**.
   - [ ] Overnight option remains hidden for Residential, Move-In-Out, and Airbnb.
 - [ ] **Commercial & Offices (2-step walkthrough flow):**
   - [ ] Selecting Commercial skips directly to Step 2 of 2 (Commercial Frequency) and reveals the Commercial-only **Overnight** option.
@@ -56,7 +56,7 @@ npm run test:browser
 ## 4. Intake Success, Failure & Non-JS Behavior
 
 - [ ] **Live contact validation:** Green checkmarks appear on valid First Name, Last Name, 10-digit US Phone, and Email; invalid/disposable domains or URLs are rejected.
-- [ ] **Success path (local synthetic test / authorized staging test):** Returns Reference ID (`SPS-...`), confirmation card, downloadable `.ics`, and upgrade/add-only Edit Request mode (locked date/time & identity, 24-hour cutoff).
+- [ ] **Success path (local synthetic test / authorized staging test):** Returns Reference ID (`SPS-...`), confirmation card, downloadable `.ics`, upgrade/add-only Edit Request mode (locked date/time & identity, 24-hour cutoff), and two-tap Cancel Appointment / Skip This Single Visit control (`>24h`, locked inside 24h).
 - [ ] **Fail-closed path (unconfigured provider `503` or dispatch error `502`):** Shows `ACTION REQUIRED` banner (never a fake confirmation), Retry button, `.ics` download, and a scrubbed `mailto:` link containing **zero** owner Finish-Early URLs.
 - [ ] **JavaScript disabled:** Zero `<form>`, `<textarea>`, `email`, or `tel` elements appear; phone number `(318) 564-4360` remains clearly visible.
 
@@ -67,14 +67,14 @@ npm run test:browser
 *Note: The owner reported that an earlier live Vercel deployment, automated email delivery, and Google Calendar sync were verified externally. Re-run the checks below after pushing the latest revision:*
 
 - [ ] Latest commit deployed to Vercel with `dist` output directory and zero conflicting dashboard header overrides.
-- [ ] Required Vercel Environment Variables confirmed (`OWNER_NOTIFICATION_EMAIL`, `EMAIL_WEBHOOK_URL` or `RESEND_API_KEY`, `EMAIL_WEBHOOK_SECRET`, `FINISH_EARLY_SECRET`, `PUBLIC_SITE_URL`) and Google Apps Script deployed as version **`2026-12-v11`** (with matching `WEBHOOK_SECRET` Script Property).
+- [ ] Required Vercel Environment Variables confirmed (`OWNER_NOTIFICATION_EMAIL`, `EMAIL_WEBHOOK_URL` or `RESEND_API_KEY`, `EMAIL_WEBHOOK_SECRET`, `FINISH_EARLY_SECRET`, `PUBLIC_SITE_URL`) and Google Apps Script deployed as version **`2026-12-v12`** (with matching `WEBHOOK_SECRET` Script Property).
 - [ ] Run canonical HTTPS deployment verifier against the live origin:
   ```sh
   npm run security:verify -- https://www.smartsprosolutions.com
   ```
 - [ ] Authorized live end-to-end test (separate from local synthetic checks):
-  - [ ] One residential estimate request confirms owner email (with Finish-Early link), customer receipt email (without Finish-Early link), and Google Calendar hold.
+  - [ ] One residential estimate request confirms owner email (with Finish-Early link), customer receipt email (with `/api/cancel-appointment` link and zero Finish-Early link), and Google Calendar hold.
   - [ ] One commercial walkthrough request confirms `Custom Quote at Walkthrough` with zero dollar signs in both emails and calendar event.
-  - [ ] Test event cleaned up or released via `/api/finish-early`.
+  - [ ] Test event cleaned up or released via `/api/finish-early` or `/api/cancel-appointment`.
 - [ ] Hosting/account checklist in [docs/SECURITY-BASELINE.md](docs/SECURITY-BASELINE.md) (MFA, branch protection, secret scanning, SPF/DKIM/DMARC, retired old preview URLs) reviewed and current.
 - [ ] Verification record updated in [docs/SECURITY-HANDOFF.md](docs/SECURITY-HANDOFF.md).

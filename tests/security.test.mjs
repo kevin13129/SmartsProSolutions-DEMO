@@ -109,7 +109,7 @@ test('public HTML has no static personal-data forms when JS is off, no inline co
       const altMatch = img[1].match(/\balt="([^"]*)"/i);
       assert.ok(altMatch && altMatch[1].trim().length > 0, `Image missing descriptive alt text in ${file}: <img${img[1]}>`);
     }
-    for (const asset of html.matchAll(/(?:src|data-src|poster|href)="(assets\/[^"?#]+)"/g)) {
+    for (const asset of html.matchAll(/(?:src|data-src|poster|href)="\/?(assets\/[^"?#]+)"/g)) {
       assert.ok(publicFiles.includes(asset[1]), 'Unpublished asset: ' + asset[1]);
     }
     for (const video of html.matchAll(/<video\b([^>]*)>/gi)) {
@@ -1525,7 +1525,7 @@ test('extra living room, service details validation/diffs, 6 Starting From add-o
       fridge: 1, // 54.99
       fridgeDouble: 1, // 64.99
       oven: 1, // 61.88
-      dishes: 1, // 24.78
+      dishes: 1, // 30.00 (Yes/No flat)
       windows: 1, // 49.00 at 1,800 sq ft ($35 * 1.4)
       powerWashWindows: 2, // 50.00
       pets: 0
@@ -1533,8 +1533,8 @@ test('extra living room, service details validation/diffs, 6 Starting From add-o
   });
   assert.equal(fullAddonsQuote.basePrice, 275);
   assert.equal(fullAddonsQuote.windowsUnitPrice, 49);
-  assert.equal(fullAddonsQuote.addonsTotal, 305.64);
-  assert.equal(fullAddonsQuote.grandTotal, 580.64);
+  assert.equal(fullAddonsQuote.addonsTotal, 310.86);
+  assert.equal(fullAddonsQuote.grandTotal, 585.86);
 
   const validBase = {
     customer: {
@@ -1661,9 +1661,9 @@ test('extra living room, service details validation/diffs, 6 Starting From add-o
     clientIp: '10.0.2.20'
   });
   assert.equal(okRes.status, 200);
-  // 275 + 24.78 + 49.00 = 348.78
-  assert.equal(okRes.body.verifiedEstimate.addonsTotal, 73.78);
-  assert.equal(okRes.body.verifiedEstimate.grandTotal, 348.78);
+  // 275 + 30.00 + 49.00 = 354.00
+  assert.equal(okRes.body.verifiedEstimate.addonsTotal, 79);
+  assert.equal(okRes.body.verifiedEstimate.grandTotal, 354);
   assert.match(okRes.body.message, /50% deposit is required in person/i);
   assert.doesNotMatch(okRes.body.message, /\bHours?\b/i);
 
@@ -1671,8 +1671,12 @@ test('extra living room, service details validation/diffs, 6 Starting From add-o
   assert.match(initialEmail.textBody, /1 Extra Living Room/);
   assert.match(initialEmail.textBody, /Focus on living area baseboards and inside pantry shelves/);
   assert.match(initialEmail.textBody, /50% Deposit Required In Person/);
+  assert.match(initialEmail.textBody, /Dishes \(\$30\)/);
+  assert.doesNotMatch(initialEmail.textBody, /\b1x\s+Dishes\b/i);
   assert.match(initialEmail.customerConfirmation.htmlBody, /Focus on living area baseboards and inside pantry shelves/);
   assert.match(initialEmail.customerConfirmation.htmlBody, /50% deposit is required in person/i);
+  assert.match(initialEmail.customerConfirmation.htmlBody, /Dishes \(\$30\)/);
+  assert.doesNotMatch(initialEmail.customerConfirmation.htmlBody, /\b1x\s+Dishes\b/i);
   assert.match(initialEmail.customerConfirmation.htmlBody, /Interior Windows \(\$49 scaled for 1,800 sq ft\)/);
   assert.doesNotMatch(initialEmail.customerConfirmation.htmlBody, /Organizing per Area|Laundry/i);
   assert.doesNotMatch(initialEmail.customerConfirmation.htmlBody, /Est\. Cleaning Time:/i);
@@ -1720,7 +1724,7 @@ test('extra living room, service details validation/diffs, 6 Starting From add-o
     clientIp: '10.0.2.20'
   });
   assert.equal(addPowerWashEdit.status, 200);
-  assert.equal(addPowerWashEdit.body.verifiedEstimate.grandTotal, 398.78);
+  assert.equal(addPowerWashEdit.body.verifiedEstimate.grandTotal, 404);
   const editedEmail = sentEmails[sentEmails.length - 1].emailPackage;
   assert.match(editedEmail.htmlBody, /Power Wash Window Sets/);
   assert.match(editedEmail.htmlBody, /from \$25\/set/);
@@ -3792,6 +3796,374 @@ test('22. Website-scoped pen-test hardening: O(n) ReDoS-proof card scan, Unicode
   assert.equal(apiHeaderMap['Cache-Control'], 'no-store');
   assert.equal(apiHeaderMap['CDN-Cache-Control'], 'no-store');
 });
+
+test('Dishes Yes/No flat $30 toggle, customer self-cancellation (>24h one-time + single upcoming recurring skip), strict token isolation, and fail-closed calendar sync', async () => {
+  let fakeNowMs = new Date('2026-11-01T14:00:00Z').getTime(); // Sun Nov 1, 2026 08:00 AM CST
+  const sentEmails = [];
+  const calendarActions = [];
+  let failNextCancelWebhook = false;
+  let outdatedNextCancelWebhook = false;
+
+  const service = createIntakeService({
+    ownerEmail: 'smartsprosolutions@gmail.com',
+    finishEarlySecret: 'test-cancel-secret-0123456789abcdef',
+    publicSiteUrl: 'https://www.smartsprosolutions.com',
+    includeBaselineSchedule: false,
+    nowFn: () => new Date(fakeNowMs),
+    emailMxLookup: async () => [{ exchange: 'mx.example.com', priority: 10 }],
+    mailTransport: async (emailPackage, record, referenceCode) => {
+      sentEmails.push({ emailPackage, record, referenceCode });
+      return { delivered: true, provider: 'test-webhook' };
+    },
+    calendarActionTransport: async (payload) => {
+      calendarActions.push(payload);
+      if (failNextCancelWebhook) {
+        failNextCancelWebhook = false;
+        throw new Error('Simulated Apps Script outage');
+      }
+      if (outdatedNextCancelWebhook) {
+        outdatedNextCancelWebhook = false;
+        throw new Error('Calendar webhook returned outdated deployment (pre-v12). Use Manage deployments.');
+      }
+      return {
+        delivered: true,
+        updated: true,
+        scope: 'customer_single_day_canceled',
+        ownerEmailSent: true,
+        customerEmailSent: true
+      };
+    }
+  });
+
+  const makePayload = ({ firstName, email, phone, date, windowId, frequency, dishes }) => ({
+    customer: {
+      firstName,
+      lastName: 'Holloway',
+      phone,
+      email,
+      notes: 'Front porch key mat.'
+    },
+    appointment: {
+      preferredDate: date,
+      preferredWindow: windowId
+    },
+    quote: {
+      serviceCategory: 'residential',
+      serviceType: 'standard',
+      propertyType: '',
+      scopeMode: 'full',
+      serviceDetails: '',
+      bedrooms: 3,
+      fullBaths: 2,
+      halfBaths: 0,
+      extraLivingRooms: 0,
+      sqft: 2000,
+      additionalInfo: {
+        hasPets: 'no',
+        lastCleaned: '1-3 Months ago',
+        occupancy: 'Occupied, we live there',
+        condition: 'Average, normal use'
+      },
+      frequency,
+      addons: {
+        fridge: 0,
+        fridgeDouble: 0,
+        oven: 0,
+        dishes,
+        windows: 0,
+        powerWashWindows: 0,
+        pets: 0
+      }
+    },
+    companyWebsite: ''
+  });
+
+  // 1. Dishes rejects numeric values > 1 (400 INVALID_ADDON_COUNTS)
+  const invalidDishesRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({
+      firstName: 'Dana',
+      email: 'dana@example.com',
+      phone: '(318) 555-0141',
+      date: '2026-11-05',
+      windowId: '08:00-11:00',
+      frequency: 'onetime',
+      dishes: 2
+    })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.23.1'
+  });
+  assert.equal(invalidDishesRes.status, 400);
+  assert.equal(invalidDishesRes.body.code, 'INVALID_ADDON_COUNTS');
+
+  // 2. Book a One-Time appointment without Dishes, then add Dishes via edit and verify flat +$30 diff (zero numeric count)
+  const oneTimeBookRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({
+      firstName: 'Elena',
+      email: 'elena@example.com',
+      phone: '(318) 555-0142',
+      date: '2026-11-05', // Thu Nov 5, 2026 08:00 AM CST (4 days out)
+      windowId: '08:00-11:00',
+      frequency: 'onetime',
+      dishes: 0
+    })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(oneTimeBookRes.status, 200);
+  assert.equal(oneTimeBookRes.body.verifiedEstimate.grandTotal, 325);
+  assert.ok(oneTimeBookRes.body.cancelToken, 'Booking response must include signed cancelToken');
+
+  const initialCustomerEmail = sentEmails[sentEmails.length - 1].emailPackage.customerConfirmation;
+  const initialOwnerEmail = sentEmails[sentEmails.length - 1].emailPackage;
+  assert.match(initialCustomerEmail.htmlBody, /https:\/\/www\.smartsprosolutions\.com\/api\/cancel-appointment\?token=/);
+  assert.match(initialCustomerEmail.textBody, /https:\/\/www\.smartsprosolutions\.com\/api\/cancel-appointment\?token=/);
+  assert.doesNotMatch(initialCustomerEmail.htmlBody, /\/api\/finish-early/i, 'Customer email must NEVER contain finish-early link');
+  assert.doesNotMatch(initialCustomerEmail.textBody, /\/api\/finish-early/i, 'Customer text email must NEVER contain finish-early link');
+
+  const addDishesEditRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...makePayload({
+        firstName: 'Elena',
+        email: 'elena@example.com',
+        phone: '(318) 555-0142',
+        date: '2026-11-05',
+        windowId: '08:00-11:00',
+        frequency: 'onetime',
+        dishes: 1
+      }),
+      updateToken: oneTimeBookRes.body.updateToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(addDishesEditRes.status, 200);
+  assert.equal(addDishesEditRes.body.verifiedEstimate.addonsTotal, 30);
+  assert.equal(addDishesEditRes.body.verifiedEstimate.grandTotal, 355);
+  const dishesEditEmail = sentEmails[sentEmails.length - 1].emailPackage;
+  assert.match(dishesEditEmail.htmlBody, /Added Dishes \(\+\$30\.00\)/);
+  assert.match(dishesEditEmail.customerConfirmation.htmlBody, /Dishes \(\$30\)/);
+  assert.doesNotMatch(dishesEditEmail.customerConfirmation.htmlBody, /\b1x\s+Dishes\b/i);
+
+  // 3. Strict Token Domain Separation across cancelToken, updateToken, and finishEarlyToken
+  const finishEarlyMatch = initialOwnerEmail.textBody.match(/\/api\/finish-early\?token=([A-Za-z0-9_.-]+)/);
+  assert.ok(finishEarlyMatch, 'Owner email should contain finish-early token');
+  const finishEarlyToken = finishEarlyMatch[1];
+
+  const updateTokenOnCancel = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.updateToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(updateTokenOnCancel.status, 400);
+  assert.equal(updateTokenOnCancel.body.code, 'INVALID_TOKEN_TYPE');
+
+  const finishTokenOnCancel = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: finishEarlyToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(finishTokenOnCancel.status, 400);
+  assert.equal(finishTokenOnCancel.body.code, 'INVALID_TOKEN_TYPE');
+
+  const cancelTokenOnFinishEarly = await service.processFinishEarlyRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.cancelToken, mode: 'now' }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(cancelTokenOnFinishEarly.status, 400);
+  assert.equal(cancelTokenOnFinishEarly.body.code, 'INVALID_TOKEN_TYPE');
+
+  const cancelTokenAsUpdate = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...makePayload({
+        firstName: 'Elena',
+        email: 'elena@example.com',
+        phone: '(318) 555-0142',
+        date: '2026-11-05',
+        windowId: '08:00-11:00',
+        frequency: 'onetime',
+        dishes: 1
+      }),
+      updateToken: oneTimeBookRes.body.cancelToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(cancelTokenAsUpdate.status, 400);
+  assert.equal(cancelTokenAsUpdate.body.code, 'INVALID_UPDATE_TOKEN');
+
+  // 4. GET /api/cancel-appointment renders strict-CSP zero-mutation page (>24h active button; <=24h red locked policy)
+  const cancelPageOpen = service.renderCustomerCancelPage(oneTimeBookRes.body.cancelToken, { clientIp: '10.0.23.2' });
+  assert.equal(cancelPageOpen.status, 200);
+  assert.match(cancelPageOpen.html, /id="btn-customer-cancel"/);
+  assert.match(cancelPageOpen.html, /assets\/js\/cancel-appointment\.js/);
+  assert.doesNotMatch(cancelPageOpen.html, /<form\b/i);
+  assert.equal(calendarActions.length, 0, 'GET must NEVER trigger calendar or email mutations');
+
+  // Advance clock inside 24h window (Wed Nov 4, 2026 09:00 AM CST -> 23h before Thu Nov 5 08:00 AM CST)
+  fakeNowMs = new Date('2026-11-04T15:00:00Z').getTime();
+  const cancelPageLocked = service.renderCustomerCancelPage(oneTimeBookRes.body.cancelToken, { clientIp: '10.0.23.2' });
+  assert.equal(cancelPageLocked.status, 200);
+  assert.match(cancelPageLocked.html, /Online Cancellation Is Locked/i);
+  assert.doesNotMatch(cancelPageLocked.html, /id="btn-customer-cancel"/);
+
+  const cancelPostLocked = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(cancelPostLocked.status, 400);
+  assert.equal(cancelPostLocked.body.code, 'CANCEL_WINDOW_CLOSED_24H');
+
+  // Rewind clock back to >24h before appointment (Sun Nov 1, 2026 08:00 AM CST)
+  fakeNowMs = new Date('2026-11-01T14:00:00Z').getTime();
+
+  // 5. Fail-closed check: webhook error / outdated pre-v12 script returns 502 and leaves slot intact
+  failNextCancelWebhook = true;
+  const failedWebhookRes = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(failedWebhookRes.status, 502);
+  assert.equal(failedWebhookRes.body.code, 'CALENDAR_SYNC_FAILED');
+
+  outdatedNextCancelWebhook = true;
+  const outdatedScriptRes = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(outdatedScriptRes.status, 502);
+  assert.equal(outdatedScriptRes.body.code, 'OUTDATED_CALENDAR_SCRIPT');
+
+  const slotStatus = (dateIso, slotId) => {
+    const day = service.getCalendarAvailability().availableDates.find((d) => d.date === dateIso);
+    assert.ok(day, `Expected date ${dateIso} in calendar availability`);
+    const slot = day.slots.find((s) => s.slotId === slotId);
+    assert.ok(slot, `Expected slot ${slotId} on ${dateIso}`);
+    return slot.status;
+  };
+  assert.equal(slotStatus('2026-11-05', '08:00-11:00'), 'BOOKED', 'Failed cancel must leave slot booked');
+
+  // 6. Successful One-Time Cancellation (>24h): single-day delete, owner+customer emails, slot re-opens, repeat cancel & edit blocked
+  const cancelOneTimeOk = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(cancelOneTimeOk.status, 200);
+  assert.equal(cancelOneTimeOk.body.success, true);
+  assert.equal(cancelOneTimeOk.body.code, 'APPOINTMENT_CANCELED');
+  assert.equal(cancelOneTimeOk.body.isRecurring, false);
+  assert.equal(cancelOneTimeOk.body.date, '2026-11-05');
+
+  const lastAction = calendarActions[calendarActions.length - 1];
+  assert.equal(lastAction.action, 'customerCancel');
+  assert.equal(lastAction.clearSingleDay, true);
+  assert.equal(lastAction.cancelSeries, false);
+  assert.equal(lastAction.date, '2026-11-05');
+  assert.match(lastAction.ownerEmail.subject, /\[CUSTOMER CANCELED APPOINTMENT\]/);
+  assert.match(lastAction.customerEmail.subject, /Appointment Canceled — Smarts Pro Solutions/);
+  assert.doesNotMatch(lastAction.customerEmail.htmlBody, /\/api\/finish-early/i);
+
+  assert.equal(slotStatus('2026-11-05', '08:00-11:00'), 'AVAILABLE', 'Canceled slot must reopen');
+
+  const repeatCancelRes = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: oneTimeBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(repeatCancelRes.status, 409);
+  assert.equal(repeatCancelRes.body.code, 'ALREADY_CANCELED');
+
+  const editAfterCancelRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify({
+      ...makePayload({
+        firstName: 'Elena',
+        email: 'elena@example.com',
+        phone: '(318) 555-0142',
+        date: '2026-11-05',
+        windowId: '08:00-11:00',
+        frequency: 'onetime',
+        dishes: 1
+      }),
+      updateToken: addDishesEditRes.body.updateToken
+    }),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.23.2'
+  });
+  assert.equal(editAfterCancelRes.status, 409);
+  assert.equal(editAfterCancelRes.body.code, 'BOOKING_CANCELED');
+
+  // 7. Recurring (Weekly) Single-Visit Skip: deletes ONLY next upcoming date, preserves future weeks, blocks 2nd upcoming skip
+  const recurringBookRes = await service.processEstimateRequest({
+    rawBody: JSON.stringify(makePayload({
+      firstName: 'Marcus',
+      email: 'marcus@example.com',
+      phone: '(318) 555-0149',
+      date: '2026-11-06', // Fri Nov 6, 2026 (next week is Fri Nov 13, 2026)
+      windowId: '11:00-14:00',
+      frequency: 'weekly',
+      dishes: 1
+    })),
+    headers: { 'content-type': 'application/json' },
+    clientIp: '10.0.23.3'
+  });
+  assert.equal(recurringBookRes.status, 200);
+  assert.ok(recurringBookRes.body.cancelToken);
+
+  const recurringCancelPage = service.renderCustomerCancelPage(recurringBookRes.body.cancelToken, { clientIp: '10.0.23.3' });
+  assert.equal(recurringCancelPage.status, 200);
+  assert.match(recurringCancelPage.html, /Skip Your Next Single Visit\?/i);
+  assert.match(recurringCancelPage.html, /keep all other future recurring visits scheduled automatically/i);
+
+  const skipFirstVisitRes = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: recurringBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.3'
+  });
+  assert.equal(skipFirstVisitRes.status, 200);
+  assert.equal(skipFirstVisitRes.body.success, true);
+  assert.equal(skipFirstVisitRes.body.code, 'SINGLE_VISIT_SKIPPED');
+  assert.equal(skipFirstVisitRes.body.isRecurring, true);
+  assert.equal(skipFirstVisitRes.body.remainingSeriesIntact, true);
+  assert.equal(skipFirstVisitRes.body.date, '2026-11-06');
+
+  const recurringAction = calendarActions[calendarActions.length - 1];
+  assert.equal(recurringAction.action, 'customerCancel');
+  assert.equal(recurringAction.clearSingleDay, true);
+  assert.equal(recurringAction.cancelSeries, false);
+  assert.equal(recurringAction.date, '2026-11-06');
+  assert.match(recurringAction.ownerEmail.subject, /\[CUSTOMER SKIPPED SINGLE VISIT\]/);
+  assert.match(recurringAction.customerEmail.subject, /Single Visit Skipped — Smarts Pro Solutions/);
+
+  // Nov 6 slot must reopen, while future weekly occurrence Nov 13 MUST remain booked
+  assert.equal(slotStatus('2026-11-06', '11:00-14:00'), 'AVAILABLE', 'Skipped recurring date Nov 6 must reopen');
+  assert.equal(slotStatus('2026-11-13', '11:00-14:00'), 'BOOKED', 'Future recurring date Nov 13 must stay booked');
+
+  // Immediate 2nd skip attempt before Nov 6 passes must be blocked (409 SINGLE_SKIP_LIMIT_REACHED -> call to change multiple dates)
+  const secondSkipTooEarly = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: recurringBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.3'
+  });
+  assert.equal(secondSkipTooEarly.status, 409);
+  assert.equal(secondSkipTooEarly.body.code, 'SINGLE_SKIP_LIMIT_REACHED');
+
+  // Once Nov 6 passes (Mon Nov 9, 2026), customer can skip the next single upcoming visit (Fri Nov 13, 2026) while Fri Nov 20 stays booked
+  fakeNowMs = new Date('2026-11-09T15:00:00Z').getTime();
+  const skipNextCycleRes = await service.processCustomerCancelRequest({
+    rawBody: JSON.stringify({ token: recurringBookRes.body.cancelToken }),
+    headers: { 'content-type': 'application/json', origin: 'https://www.smartsprosolutions.com' },
+    clientIp: '10.0.23.3'
+  });
+  assert.equal(skipNextCycleRes.status, 200);
+  assert.equal(skipNextCycleRes.body.date, '2026-11-13');
+  assert.equal(slotStatus('2026-11-13', '11:00-14:00'), 'AVAILABLE');
+  assert.equal(slotStatus('2026-11-20', '11:00-14:00'), 'BOOKED');
+});
+
 
 
 

@@ -52,7 +52,7 @@
       fridge: 54.99,
       fridgeDouble: 64.99,
       oven: 61.88,
-      dishes: 24.78,
+      dishes: 30,
       windows: 35,
       powerWashWindows: 25,
       pets: 35
@@ -295,9 +295,8 @@
     btnOvenPlus: document.getElementById('btn-oven-plus'),
     cardOven: document.getElementById('addon-item-oven'),
 
-    valDishes: document.getElementById('val-addon-dishes'),
-    btnDishesMinus: document.getElementById('btn-dishes-minus'),
-    btnDishesPlus: document.getElementById('btn-dishes-plus'),
+    btnDishesNo: document.getElementById('btn-dishes-no'),
+    btnDishesYes: document.getElementById('btn-dishes-yes'),
     cardDishes: document.getElementById('addon-item-dishes'),
 
     badgeWindowsRate: document.getElementById('badge-addon-windows-rate'),
@@ -556,16 +555,17 @@
     const windowsUnitPrice = calcSqftScaledAddonPrice(cfg.addons.windows, state.sqft);
     const petsUnitPrice = calcSqftScaledAddonPrice(cfg.addons.pets, state.sqft);
     const windowsSelected = Number(state.addons.windows) > 0 ? 1 : 0;
+    const dishesSelected = Number(state.addons.dishes) > 0 ? 1 : 0;
     const petsSelected = Number(state.addons.pets) > 0 ? 1 : 0;
     const windowsHours = Math.round(0.5 * sqftScale * 4) / 4;
     const petsHours = Math.round(0.25 * sqftScale * 4) / 4;
 
-    // Add-ons total (Size-scaled for Interior Windows & Pet Detailing; fixed per-item for appliances)
+    // Add-ons total (Size-scaled for Interior Windows & Pet Detailing; flat $30 for Dishes; fixed per-item for appliances)
     const addonsTotal = roundMoney(
       state.addons.fridge * cfg.addons.fridge +
       state.addons.fridgeDouble * cfg.addons.fridgeDouble +
       state.addons.oven * cfg.addons.oven +
-      state.addons.dishes * cfg.addons.dishes +
+      dishesSelected * cfg.addons.dishes +
       windowsSelected * windowsUnitPrice +
       state.addons.powerWashWindows * cfg.addons.powerWashWindows +
       petsSelected * petsUnitPrice
@@ -577,7 +577,7 @@
       (state.addons.fridge +
         state.addons.fridgeDouble +
         state.addons.oven) * 0.5 +
-      state.addons.dishes * 0.25 +
+      dishesSelected * 0.25 +
       windowsSelected * windowsHours +
       state.addons.powerWashWindows * 0.25 +
       petsSelected * petsHours;
@@ -994,10 +994,17 @@
     if (els.btnOvenPlus) els.btnOvenPlus.disabled = state.addons.oven >= 5;
     if (els.cardOven) els.cardOven.classList.toggle('has-quantity', state.addons.oven > 0);
 
-    if (els.valDishes) els.valDishes.textContent = state.addons.dishes;
-    if (els.btnDishesMinus) els.btnDishesMinus.disabled = state.addons.dishes <= 0;
-    if (els.btnDishesPlus) els.btnDishesPlus.disabled = state.addons.dishes >= 5;
-    if (els.cardDishes) els.cardDishes.classList.toggle('has-quantity', state.addons.dishes > 0);
+    const dishesOn = Number(state.addons.dishes) > 0;
+    if (els.btnDishesNo) {
+      els.btnDishesNo.classList.toggle('active', !dishesOn);
+      els.btnDishesNo.setAttribute('aria-pressed', !dishesOn ? 'true' : 'false');
+    }
+    if (els.btnDishesYes) {
+      els.btnDishesYes.classList.toggle('active', dishesOn);
+      els.btnDishesYes.classList.toggle('is-yes-active', dishesOn);
+      els.btnDishesYes.setAttribute('aria-pressed', dishesOn ? 'true' : 'false');
+    }
+    if (els.cardDishes) els.cardDishes.classList.toggle('has-quantity', dishesOn);
 
     const liveWindowsPrice = calc.windowsUnitPrice || calcSqftScaledAddonPrice(PRICING_CONFIG.addons.windows, state.sqft);
     const windowsOn = state.addons.windows > 0;
@@ -1552,7 +1559,22 @@
       }
     };
 
-    bindStepper(els.btnDishesMinus, els.btnDishesPlus, 'dishes', 5);
+    if (els.btnDishesNo) {
+      els.btnDishesNo.addEventListener('click', () => {
+        if (state.addons.dishes !== 0) {
+          state.addons.dishes = 0;
+          updateUI();
+        }
+      });
+    }
+    if (els.btnDishesYes) {
+      els.btnDishesYes.addEventListener('click', () => {
+        if (state.addons.dishes !== 1) {
+          state.addons.dishes = 1;
+          updateUI();
+        }
+      });
+    }
     if (els.btnWindowsToggle) {
       els.btnWindowsToggle.addEventListener('click', () => {
         state.addons.windows = state.addons.windows > 0 ? 0 : 1;
@@ -1740,7 +1762,7 @@
         fridge: 5,
         fridgeDouble: 5,
         oven: 5,
-        dishes: 5,
+        dishes: 1,
         windows: 1,
         powerWashWindows: 30
       };

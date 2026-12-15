@@ -864,7 +864,7 @@
       addonParts.push(`${quote.state.addons.oven}x Inside Oven (from $61.88)`);
     }
     if (quote.state.addons.dishes > 0) {
-      addonParts.push(`${quote.state.addons.dishes}x Dishes (from $24.78)`);
+      addonParts.push('Dishes ($30)');
     }
     if (quote.state.addons.windows > 0) {
       addonParts.push(`Interior Windows ($${liveWindowsPrice} · ${Number(quote.state.sqft).toLocaleString()} sq ft)`);
@@ -1231,6 +1231,7 @@
     if (!hasOverlap) {
       confirmed.serverBookingCanceled = true;
       confirmed.updateToken = '';
+      confirmed.cancelToken = '';
       if (schedulerState.viewMode === 'editing' || schedulerState.viewMode === 'confirmed') {
         enterConfirmedView();
       }
@@ -1378,7 +1379,18 @@
     syncAddonCtrl('fridge', refs.editFridgeVal, refs.btnFridgeMinus);
     syncAddonCtrl('fridgeDouble', refs.editFridgeDoubleVal, refs.btnFridgeDoubleMinus);
     syncAddonCtrl('oven', refs.editOvenVal, refs.btnOvenMinus);
-    syncAddonCtrl('dishes', refs.editDishesVal, refs.btnDishesMinus);
+    const confirmedDishesOn = confirmedQuote ? Number(confirmedQuote.addons?.dishes) > 0 : false;
+    const currentDishesOn = Number(st.addons?.dishes) > 0;
+    if (refs.btnEditDishesNo) {
+      refs.btnEditDishesNo.classList.toggle('active', !currentDishesOn);
+      refs.btnEditDishesNo.setAttribute('aria-pressed', !currentDishesOn ? 'true' : 'false');
+      refs.btnEditDishesNo.disabled = confirmedDishesOn;
+    }
+    if (refs.btnEditDishesYes) {
+      refs.btnEditDishesYes.classList.toggle('active', currentDishesOn);
+      refs.btnEditDishesYes.classList.toggle('is-yes-active', currentDishesOn);
+      refs.btnEditDishesYes.setAttribute('aria-pressed', currentDishesOn ? 'true' : 'false');
+    }
     syncAddonCtrl('windows', refs.editWindowsVal, refs.btnWindowsMinus, refs.btnWindowsPlus, 1);
     syncAddonCtrl('powerWashWindows', refs.editPowerWashVal, refs.btnPowerWashMinus, null, 30);
   }
@@ -1616,6 +1628,8 @@
 
     // 1. Confirmation Header Banner
     const isBookingCanceled = Boolean(confirmed.serverBookingCanceled);
+    const isCustomerSkippedSingle = Boolean(confirmed.customerCanceledSingleVisit);
+    const isCustomerCanceledOneTime = Boolean(confirmed.customerCanceledOneTime);
     const isSessionExpired = !isBookingCanceled && isConfirmedBookingSessionExpired(confirmed);
     const topBadge = createEl(
       'div',
@@ -1629,27 +1643,39 @@
     const kicker = createEl(
       'span',
       'intake-confirmation-kicker',
-      isBookingCanceled
-        ? 'APPOINTMENT CANCELED • ONLINE EDITS DISABLED'
-        : isWarningFallback
-          ? 'ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE'
-          : confirmed.isUpdated
-            ? `UPDATED APPOINTMENT CONFIRMED (#${updateNum}) • TIME BLOCK LOCKED`
-            : 'APPOINTMENT CONFIRMED • TIME BLOCK LOCKED'
+      isCustomerSkippedSingle
+        ? 'SINGLE VISIT SKIPPED • FUTURE RECURRING VISITS KEPT'
+        : isBookingCanceled
+          ? 'APPOINTMENT CANCELED • ONLINE EDITS DISABLED'
+          : isWarningFallback
+            ? 'ACTION REQUIRED • AUTOMATED EMAIL INCOMPLETE'
+            : confirmed.isUpdated
+              ? `UPDATED APPOINTMENT CONFIRMED (#${updateNum}) • TIME BLOCK LOCKED`
+              : 'APPOINTMENT CONFIRMED • TIME BLOCK LOCKED'
     );
     const heading = createEl(
       'h4',
       'intake-confirmation-title',
-      isBookingCanceled
-        ? `Appointment No Longer Active (Ref: ${confirmed.referenceCode || 'Canceled'})`
-        : confirmed.headingText
+      isCustomerSkippedSingle
+        ? `Upcoming Visit Skipped (Ref: ${confirmed.referenceCode || 'Skipped'})`
+        : isCustomerCanceledOneTime
+          ? `Appointment Canceled (Ref: ${confirmed.referenceCode || 'Canceled'})`
+          : isBookingCanceled
+            ? `Appointment No Longer Active (Ref: ${confirmed.referenceCode || 'Canceled'})`
+            : confirmed.headingText
     );
     const subcopy = createEl(
       'p',
       'intake-confirmation-copy',
-      isBookingCanceled
-        ? 'This appointment was canceled or removed from our schedule and can no longer be edited. Start a new estimate request below or call (318) 564-4360.'
-        : confirmed.detailText
+      isCustomerSkippedSingle
+        ? confirmed.customerCanceledMessage ||
+          'Only this single upcoming visit was skipped. All other future recurring visits remain scheduled. Call (318) 564-4360 to cancel multiple dates or end your recurring plan.'
+        : isCustomerCanceledOneTime
+          ? confirmed.customerCanceledMessage ||
+            'Your appointment has been canceled and confirmation emails have been sent. Start a new estimate request below anytime.'
+          : isBookingCanceled
+            ? 'This appointment was canceled or removed from our schedule and can no longer be edited. Start a new estimate request below or call (318) 564-4360.'
+            : confirmed.detailText
     );
     topBadge.append(kicker, heading, subcopy);
 
@@ -1722,7 +1748,7 @@
       if (q.addons?.fridge > 0) addonItems.push(`${q.addons.fridge}x Single Fridge (from $54.99)`);
       if (q.addons?.fridgeDouble > 0) addonItems.push(`${q.addons.fridgeDouble}x Double Fridge (from $64.99)`);
       if (q.addons?.oven > 0) addonItems.push(`${q.addons.oven}x Inside Oven (from $61.88)`);
-      if (q.addons?.dishes > 0) addonItems.push(`${q.addons.dishes}x Dishes (from $24.78)`);
+      if (q.addons?.dishes > 0) addonItems.push('Dishes ($30)');
       if (q.addons?.windows > 0) {
         addonItems.push(`Interior Windows ($${confirmedWindowsPrice} · ${Number(q.sqft).toLocaleString()} sq ft)`);
       }
@@ -1908,17 +1934,207 @@
     doneBtn.addEventListener('click', closeBookingModal);
     actionsRow.append(doneBtn);
 
-    if (overnightConfirmNotice) {
-      refs.confirmationSection.append(
-        topBadge,
-        overnightConfirmNotice,
-        detailsCard,
-        editHint,
-        actionsRow
-      );
-    } else {
-      refs.confirmationSection.append(topBadge, detailsCard, editHint, actionsRow);
+    // 5. Customer Self-Cancellation Section (One-Time Cancel OR Recurring Single-Visit Skip, >24h only)
+    let cancelZone = null;
+    const isRecurringPlan = ['weekly', 'biweekly', 'monthly'].includes(String(q.frequency || '').toLowerCase());
+    if (!isBookingCanceled && !isWarningFallback && confirmed.cancelToken) {
+      cancelZone = createEl('div', 'intake-cancel-zone');
+      cancelZone.id = 'confirmed-cancel-zone';
+
+      if (isCutoffLocked) {
+        const lockCard = createEl('div', 'cancel-policy-locked-card');
+        lockCard.setAttribute('role', 'note');
+        const lockTitle = createEl(
+          'strong',
+          'cancel-policy-locked-title',
+          '24-Hour Cancellation Policy — Online Cancellation Locked'
+        );
+        const lockCopy = createEl('p', 'cancel-policy-locked-copy');
+        lockCopy.append(
+          document.createTextNode(
+            'Because this appointment is within 24 hours of arrival, online cancellation is locked. Please call or text '
+          )
+        );
+        const telLink = createEl('a', '', '(318) 564-4360');
+        telLink.href = 'tel:3185644360';
+        lockCopy.append(telLink, document.createTextNode(' for immediate assistance.'));
+        lockCard.append(lockTitle, lockCopy);
+        cancelZone.append(lockCard);
+      } else {
+        const cancelHeading = createEl(
+          'h5',
+          'intake-cancel-zone-title',
+          isRecurringPlan ? 'Need to Skip This Single Visit?' : 'Need to Cancel This Appointment?'
+        );
+        const cancelCopy = createEl('p', 'intake-cancel-zone-copy');
+        if (isRecurringPlan) {
+          cancelCopy.append(
+            document.createTextNode('You can skip '),
+            createEl('strong', '', 'this single upcoming visit only'),
+            document.createTextNode(
+              ' online more than 24 hours before arrival — all future recurring visits stay booked. To cancel multiple dates or end your recurring plan, call '
+            )
+          );
+          const telLink = createEl('a', '', '(318) 564-4360');
+          telLink.href = 'tel:3185644360';
+          cancelCopy.append(telLink, document.createTextNode('.'));
+        } else {
+          cancelCopy.append(
+            document.createTextNode(
+              'You can cancel this appointment online anytime more than 24 hours before arrival (also available via the link in your confirmation email). Within 24 hours, please call '
+            )
+          );
+          const telLink = createEl('a', '', '(318) 564-4360');
+          telLink.href = 'tel:3185644360';
+          cancelCopy.append(telLink, document.createTextNode('.'));
+        }
+
+        const cancelStatus = createEl('div', 'intake-status-banner is-hidden');
+        cancelStatus.id = 'modal-cancel-status';
+        cancelStatus.setAttribute('role', 'status');
+        cancelStatus.setAttribute('aria-live', 'polite');
+
+        const cancelActions = createEl('div', 'intake-cancel-actions');
+        const idleCancelLabel = isRecurringPlan ? 'Skip This Single Visit' : 'Cancel Appointment';
+        const armedCancelLabel = isRecurringPlan
+          ? 'Tap Again to Confirm Skipping This Visit'
+          : 'Tap Again to Permanently Cancel';
+
+        const cancelBtn = createEl('button', 'btn btn-sm intake-cancel-btn', idleCancelLabel);
+        cancelBtn.type = 'button';
+        cancelBtn.id = 'btn-cancel-confirmed-appointment';
+
+        const keepBtn = createEl('button', 'btn btn-outline btn-sm intake-cancel-keep-btn is-hidden', 'Keep Appointment');
+        keepBtn.type = 'button';
+        keepBtn.id = 'btn-keep-confirmed-appointment';
+
+        let cancelArmed = false;
+        let cancelInFlight = false;
+        let cancelArmTimer = null;
+
+        const disarmCancel = () => {
+          cancelArmed = false;
+          if (cancelArmTimer) {
+            clearTimeout(cancelArmTimer);
+            cancelArmTimer = null;
+          }
+          cancelBtn.classList.remove('is-armed');
+          cancelBtn.textContent = idleCancelLabel;
+          keepBtn.classList.add('is-hidden');
+        };
+
+        keepBtn.addEventListener('click', () => {
+          if (cancelInFlight) return;
+          disarmCancel();
+        });
+
+        cancelBtn.addEventListener('click', async () => {
+          if (cancelInFlight) return;
+          if (isConfirmedBookingWithin24Hours(confirmed)) {
+            confirmed.serverCutoffLocked = true;
+            enterConfirmedView();
+            return;
+          }
+          if (!cancelArmed) {
+            cancelArmed = true;
+            cancelBtn.classList.add('is-armed');
+            cancelBtn.textContent = armedCancelLabel;
+            keepBtn.classList.remove('is-hidden');
+            cancelArmTimer = setTimeout(disarmCancel, 8000);
+            return;
+          }
+          if (
+            !window.SmartsProBackend ||
+            typeof window.SmartsProBackend.confirmCustomerCancel !== 'function'
+          ) {
+            cancelStatus.classList.remove('is-hidden', 'status-success', 'status-warning');
+            cancelStatus.classList.add('status-error');
+            cancelStatus.replaceChildren(
+              createEl('strong', 'intake-status-heading', 'Cancellation Unavailable'),
+              createEl('p', 'intake-status-copy', 'Please refresh or call (318) 564-4360.')
+            );
+            disarmCancel();
+            return;
+          }
+
+          cancelInFlight = true;
+          cancelBtn.disabled = true;
+          keepBtn.disabled = true;
+          cancelStatus.classList.remove('is-hidden', 'status-success', 'status-error');
+          cancelStatus.classList.add('status-warning');
+          cancelStatus.replaceChildren(
+            createEl(
+              'strong',
+              'intake-status-heading',
+              isRecurringPlan ? 'Skipping Single Visit...' : 'Canceling Appointment...'
+            ),
+            createEl(
+              'p',
+              'intake-status-copy',
+              'Updating our schedule and sending confirmation emails...'
+            )
+          );
+
+          try {
+            const res = await window.SmartsProBackend.confirmCustomerCancel(
+              confirmed.cancelToken,
+              confirmed.appointment?.preferredDate || ''
+            );
+            if (res && res.success) {
+              confirmed.serverBookingCanceled = true;
+              confirmed.customerCanceledSingleVisit = Boolean(res.isRecurring);
+              confirmed.customerCanceledOneTime = !res.isRecurring;
+              confirmed.customerCanceledMessage = res.message || '';
+              confirmed.updateToken = '';
+              confirmed.cancelToken = '';
+              await loadCalendarSchedule(false);
+              enterConfirmedView();
+              return;
+            }
+            if (res && res.code === 'CANCEL_WINDOW_CLOSED_24H') {
+              confirmed.serverCutoffLocked = true;
+              enterConfirmedView();
+              return;
+            }
+            if (res && (res.code === 'ALREADY_CANCELED' || res.code === 'SINGLE_SKIP_LIMIT_REACHED')) {
+              confirmed.serverBookingCanceled = true;
+              confirmed.customerCanceledSingleVisit = res.code === 'SINGLE_SKIP_LIMIT_REACHED';
+              confirmed.customerCanceledOneTime = res.code === 'ALREADY_CANCELED';
+              confirmed.customerCanceledMessage = res.message || '';
+              confirmed.updateToken = '';
+              confirmed.cancelToken = '';
+              await loadCalendarSchedule(false);
+              enterConfirmedView();
+              return;
+            }
+            cancelStatus.classList.remove('is-hidden', 'status-success', 'status-warning');
+            cancelStatus.classList.add('status-error');
+            cancelStatus.replaceChildren(
+              createEl('strong', 'intake-status-heading', 'Unable to Cancel Online'),
+              createEl(
+                'p',
+                'intake-status-copy',
+                (res && res.message) || 'Please try again or call (318) 564-4360.'
+              )
+            );
+            cancelBtn.disabled = false;
+            keepBtn.disabled = false;
+          } finally {
+            cancelInFlight = false;
+            disarmCancel();
+          }
+        });
+
+        cancelActions.append(cancelBtn, keepBtn);
+        cancelZone.append(cancelHeading, cancelCopy, cancelStatus, cancelActions);
+      }
     }
+
+    const confirmChildren = [topBadge];
+    if (overnightConfirmNotice) confirmChildren.push(overnightConfirmNotice);
+    confirmChildren.push(detailsCard, editHint, actionsRow);
+    if (cancelZone) confirmChildren.push(cancelZone);
+    refs.confirmationSection.append(...confirmChildren);
   }
 
   /**
@@ -2405,7 +2621,33 @@
         'edit-fridge-double-val'
       );
       const ovenCtrl = buildAddonStepper('Inside Oven (from $61.88)', 'oven', 'edit-oven-val');
-      const dishesCtrl = buildAddonStepper('Dishes (from $24.78)', 'dishes', 'edit-dishes-val');
+
+      // Dishes binary Yes / No ($30 flat) inside inline Edit panel
+      const dishesWrap = createEl('div', 'edit-addon-box');
+      const dishesNameSpan = createEl('span', 'edit-addon-name', 'Dishes (Flat $30)');
+      const dishesYesNoRow = createEl('div', 'edit-yesno-row');
+      dishesYesNoRow.setAttribute('role', 'group');
+      dishesYesNoRow.setAttribute('aria-label', 'Include Dishes add-on');
+      const btnEditDishesNo = createEl('button', 'edit-yesno-btn active', 'No');
+      btnEditDishesNo.type = 'button';
+      btnEditDishesNo.id = 'btn-edit-dishes-no';
+      btnEditDishesNo.setAttribute('aria-pressed', 'true');
+      btnEditDishesNo.addEventListener('click', () => {
+        const minFloor = schedulerState.confirmedSubmission?.quote?.addons?.dishes ? 1 : 0;
+        if (minFloor > 0) return;
+        handleModalQuoteAdjustment({ addons: { dishes: 0 } });
+      });
+      const btnEditDishesYes = createEl('button', 'edit-yesno-btn', 'Yes (+$30)');
+      btnEditDishesYes.type = 'button';
+      btnEditDishesYes.id = 'btn-edit-dishes-yes';
+      btnEditDishesYes.setAttribute('aria-pressed', 'false');
+      btnEditDishesYes.addEventListener('click', () => {
+        handleModalQuoteAdjustment({ addons: { dishes: 1 } });
+      });
+      dishesYesNoRow.append(btnEditDishesNo, btnEditDishesYes);
+      dishesWrap.append(dishesNameSpan, dishesYesNoRow);
+      addonsGrid.append(dishesWrap);
+
       const windowsCtrl = buildAddonStepper(
         'Interior Windows (from $35 · scales with sq ft)',
         'windows',
@@ -2663,8 +2905,8 @@
       schedulerState.refs.btnFridgeDoubleMinus = fridgeDoubleCtrl.minusBtn;
       schedulerState.refs.editOvenVal = ovenCtrl.valEl;
       schedulerState.refs.btnOvenMinus = ovenCtrl.minusBtn;
-      schedulerState.refs.editDishesVal = dishesCtrl.valEl;
-      schedulerState.refs.btnDishesMinus = dishesCtrl.minusBtn;
+      schedulerState.refs.btnEditDishesNo = btnEditDishesNo;
+      schedulerState.refs.btnEditDishesYes = btnEditDishesYes;
       schedulerState.refs.editWindowsName = windowsCtrl.nameSpan;
       schedulerState.refs.editWindowsVal = windowsCtrl.valEl;
       schedulerState.refs.btnWindowsMinus = windowsCtrl.minusBtn;
@@ -3355,14 +3597,14 @@
         editCutoffNotice.classList.remove('is-hidden');
         editCutoffNotice.classList.toggle('is-immediate-lock', cutoffInfo.isWithin24Hours);
         if (isLockedEditMode) {
-          editCutoffTitle.textContent = '24-Hour Edit Cutoff Policy';
-          editCutoffText.textContent = `Online edits lock ${cutoffInfo.cutoffLabel} CT (1 day / 24 hours before ${chosenDateText}). After that, call (318) 564-4360 for changes.`;
+          editCutoffTitle.textContent = '24-Hour Edit & Cancellation Cutoff Policy';
+          editCutoffText.textContent = `Online edits and cancellations lock ${cutoffInfo.cutoffLabel} CT (1 day / 24 hours before ${chosenDateText}). After that, call (318) 564-4360 for changes.`;
         } else if (cutoffInfo.isWithin24Hours) {
-          editCutoffTitle.textContent = '24-Hour Edit Policy — No Online Edits After Submitting';
-          editCutoffText.textContent = `Because ${chosenDateText} (${chosenSlotText}) is within 24 hours (1 day), you will no longer be able to edit details online once submitted. Review carefully or call (318) 564-4360 for changes.`;
+          editCutoffTitle.textContent = '24-Hour Policy — No Online Edits or Cancellations After Submitting';
+          editCutoffText.textContent = `Because ${chosenDateText} (${chosenSlotText}) is within 24 hours (1 day), you will no longer be able to edit details or cancel online once submitted. Review carefully or call (318) 564-4360 for changes.`;
         } else {
-          editCutoffTitle.textContent = '24-Hour Edit Policy';
-          editCutoffText.textContent = `Per our 24-hour policy, you will no longer be able to edit details online within 1 day (24 hours) of ${chosenDateText} — online edits lock ${cutoffInfo.cutoffLabel} CT (call (318) 564-4360 after that).`;
+          editCutoffTitle.textContent = '24-Hour Edit & Cancellation Policy';
+          editCutoffText.textContent = `Per our 24-hour policy, you will no longer be able to edit details or cancel online within 1 day (24 hours) of ${chosenDateText} — online changes lock ${cutoffInfo.cutoffLabel} CT (call (318) 564-4360 after that).`;
         }
       } else {
         editCutoffNotice.classList.add('is-hidden');
@@ -3375,9 +3617,9 @@
       if (cutoffInfo) {
         intakeCutoffNote.classList.remove('is-hidden');
         if (cutoffInfo.isWithin24Hours) {
-          intakeCutoffNote.textContent = `24-Hour Edit Policy: ${chosenDateText} (${chosenSlotText}) is within 24 hours (1 day) — you will no longer be able to edit details online once submitted. Call (318) 564-4360 for changes.`;
+          intakeCutoffNote.textContent = `24-Hour Policy: ${chosenDateText} (${chosenSlotText}) is within 24 hours (1 day) — you will no longer be able to edit details or cancel online once submitted. Call (318) 564-4360 for changes.`;
         } else {
-          intakeCutoffNote.textContent = `24-Hour Edit Policy: Online detail edits lock ${cutoffInfo.cutoffLabel} CT (1 day / 24 hours before your selected date). Call (318) 564-4360 for changes after that.`;
+          intakeCutoffNote.textContent = `24-Hour Policy: Online edits and cancellations lock ${cutoffInfo.cutoffLabel} CT (1 day / 24 hours before your selected date). Call (318) 564-4360 for changes after that.`;
         }
       } else {
         intakeCutoffNote.classList.add('is-hidden');
@@ -3746,6 +3988,7 @@
           statusType: 'success',
           referenceCode: result.referenceCode || '',
           updateToken: result.updateToken || schedulerState.confirmedSubmission?.updateToken || '',
+          cancelToken: result.cancelToken || schedulerState.confirmedSubmission?.cancelToken || '',
           editSessionExpiresAtMs:
             Number(result.editSessionExpiresAtMs) || Date.now() + 2 * 60 * 60 * 1000,
           confirmedStartMinutes: result?.appointment?.startMinutes,
@@ -3777,6 +4020,7 @@
         (result.code === 'EMAIL_PROVIDER_UNCONFIGURED' || result.code === 'EMAIL_DISPATCH_FAILED')
       ) {
         const priorToken = schedulerState.confirmedSubmission?.updateToken || '';
+        const priorCancelToken = schedulerState.confirmedSubmission?.cancelToken || '';
         const priorRef = schedulerState.confirmedSubmission?.referenceCode || '';
         const priorUpdateCount = schedulerState.confirmedSubmission?.updateCount || 0;
         schedulerState.confirmedSubmission = {
@@ -3786,6 +4030,7 @@
           statusType: 'warning',
           referenceCode: result.referenceCode || priorRef,
           updateToken: priorToken,
+          cancelToken: priorCancelToken,
           headingText: isUpdate
             ? 'Updated Estimate Validated — Complete Email Dispatch Below'
             : 'Estimate Validated — Complete Email Dispatch Below',
@@ -3808,6 +4053,7 @@
           if (result.code === 'BOOKING_CANCELED') {
             schedulerState.confirmedSubmission.serverBookingCanceled = true;
             schedulerState.confirmedSubmission.updateToken = '';
+            schedulerState.confirmedSubmission.cancelToken = '';
             await loadCalendarSchedule(false);
             enterConfirmedView();
             return;
