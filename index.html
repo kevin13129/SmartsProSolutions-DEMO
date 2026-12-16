@@ -765,107 +765,29 @@
                       </div>
                     </div>
 
-                    <!-- Illustration only. The linked number and range remain the accessible size controls. -->
-                    <svg class="sqft-scene" viewBox="0 0 340 136" aria-hidden="true" focusable="false">
+                    <!-- Architectural scale guide. The two native inputs convey the exact selection. -->
+                    <svg class="sqft-scene" viewBox="0 0 420 228" aria-hidden="true" focusable="false">
                       <defs>
-                        <linearGradient id="sqft-roof" x2="0" y2="1">
-                          <stop stop-color="#35669D"/>
-                          <stop offset="1" stop-color="#102F55"/>
-                        </linearGradient>
-                        <linearGradient id="sqft-wall" x2="0" y2="1">
-                          <stop stop-color="#B4D0E9"/>
-                          <stop offset=".35" stop-color="#EDF6FF"/>
-                          <stop offset="1" stop-color="#D4E5F4"/>
-                        </linearGradient>
-                        <linearGradient id="sqft-glass" x2="1" y2="1">
-                          <stop stop-color="#4F9CD9"/>
-                          <stop offset=".5" stop-color="#96D9FF"/>
-                          <stop offset=".51" stop-color="#5AAFE9"/>
-                          <stop offset="1" stop-color="#25619A"/>
-                        </linearGradient>
-                        <linearGradient id="sqft-leaves" x2=".8" y2="1">
-                          <stop stop-color="#ADE280"/>
-                          <stop offset="1" stop-color="#3A965C"/>
-                        </linearGradient>
-                        <g id="sqft-window">
-                          <rect x="-9" y="-12" width="18" height="25" rx="1" fill="white"/>
-                          <path d="M-7-10H7V10H-7Z" fill="url(#sqft-glass)" stroke="#193F6A" stroke-width="2"/>
-                          <path d="M0-10V10M-7-3H7" stroke="#193F6A" stroke-width="1.4"/>
-                          <path d="M-10 13H10" stroke="#93B4D2" stroke-width="2"/>
-                        </g>
-                        <g id="sqft-tree">
-                          <path d="M0-66C-11-66-19-37-17-26C-14-9 15-10 17-27C18-39 10-66 0-66" fill="url(#sqft-leaves)"/>
-                          <path d="M0-47V0M-8-36L0-28L8-38" fill="none" stroke="#266D60" stroke-width="2.5" stroke-linecap="round"/>
-                        </g>
-                        <path id="sqft-hedge" d="M-17 0A8 8 0 0 1-7-9A10 10 0 0 1 11-6Q19-7 19 0Z" fill="url(#sqft-leaves)"/>
-                        <g id="sqft-wing">
-                          <path d="M-39 0V-40H39V0" fill="url(#sqft-wall)"/>
-                          <path d="M-44-38L-30-58H30L44-38V-35H-44Z" fill="url(#sqft-roof)"/>
-                          <path d="M-22-58L-28-39M-11-58L-14-39M0-58V-39M11-58L14-39M22-58L28-39" stroke="#FFF" opacity=".12"/>
-                          <path d="M-44-37H44" stroke="#5481AE" stroke-width="1.5"/>
-                          <path d="M-39-2H39" stroke="#89A5C0" stroke-width="4"/>
-                        </g>
+                        <pattern id="sqft-grid" width="24" height="24" patternUnits="userSpaceOnUse"
+                                 patternTransform="matrix(1 .295 -.73 .545 210 147)">
+                          <path d="M0 24V0H24" fill="none" stroke="#5796c7" stroke-width="1.4"/>
+                          <circle r="1.75" fill="#2279b9"/>
+                        </pattern>
+                        <radialGradient id="sqft-fade">
+                          <stop stop-color="white" stop-opacity=".7"/>
+                          <stop offset=".68" stop-color="white" stop-opacity=".32"/>
+                          <stop offset="1" stop-color="white" stop-opacity="0"/>
+                        </radialGradient>
+                        <mask id="sqft-plane">
+                          <ellipse cx="210" cy="142" rx="213" ry="86" fill="url(#sqft-fade)"/>
+                        </mask>
                       </defs>
-
-                      <!-- The trees stay at a consistent scale as the house expands. -->
-                      <g transform="translate(170 121)">
-                        <path d="M-161-4Q-116-78-44-80T90-55Q134-43 161-4Z" fill="#DFEFFC"/>
-                        <circle cx="100" cy="-81" r="14" fill="#FFDA88"/>
-                        <path d="M-126-76Q-125-84-115-84C-112-100-91-99-88-85Q-74-86-74-76ZM65-68Q65-76 73-76C77-90 94-82 93-75Q102-76 104-68Z" fill="white"/>
-                        <ellipse rx="164" ry="8" fill="#C9E7D5"/>
-                        <ellipse rx="134" ry="4.5" fill="#AACDC9"/>
-                        <use href="#sqft-tree" transform="translate(-135 -3) scale(1.1)"/>
-                        <use href="#sqft-tree" transform="translate(-109 -3) scale(.7)"/>
-                        <use href="#sqft-tree" transform="translate(127 -4) scale(1.17)"/>
-                        <use href="#sqft-tree" transform="translate(149 -2) scale(.68)"/>
-                        <use href="#sqft-hedge" x="-134"/>
-                        <use href="#sqft-hedge" x="130"/>
-                        <path d="M-14 0H14L22 9H-22Z" fill="#FBFDFF"/>
-
+                      <rect width="420" height="228" fill="url(#sqft-grid)" mask="url(#sqft-plane)"/>
+                      <g transform="translate(210 114)">
                         <g id="sqft-house">
-                          <path d="M22-41V-70H33V-41" fill="#94B5D5"/>
-                          <path d="M20-70H35" stroke="#214469" stroke-width="4"/>
-                          <g id="sqft-upstairs" transform="scale(0)">
-                            <path d="M-64-30V-87H64V-30" fill="url(#sqft-wall)"/>
-                            <path d="M-71-86L-47-112H47L71-86V-83H-71Z" fill="url(#sqft-roof)"/>
-                            <path d="M-42-112L-52-86M-28-112L-35-86M-14-112L-17-86M0-112V-86M14-112L17-86M28-112L35-86M42-112L52-86" stroke="#FFF" opacity=".12"/>
-                            <path d="M-71-85H71" stroke="#5888B7" stroke-width="2"/>
-                            <use href="#sqft-window" x="-41" y="-70"/>
-                            <path d="M-8-81H8M-7-78H7" stroke="#86ABC7" stroke-width="1.6"/>
-                            <use href="#sqft-window" x="41" y="-70"/>
-                          </g>
-                          <g id="sqft-west">
-                            <use href="#sqft-wing"/>
-                            <use class="sqft-side-window" href="#sqft-window" x="-19" y="-18"/>
-                          </g>
-                          <g id="sqft-east">
-                            <use href="#sqft-wing"/>
-                            <use class="sqft-side-window" href="#sqft-window" x="19" y="-18"/>
-                          </g>
-
-                          <g id="sqft-bays" opacity="0">
-                            <use href="#sqft-window" x="-59" y="-18"/>
-                            <use href="#sqft-window" x="59" y="-18"/>
-                          </g>
-
-                          <!-- Projecting gable, transom, entry and steps -->
-                          <path d="M-41 0V-42L0-73L41-42V0Z" fill="#B6CDE1"/>
-                          <path d="M-39-3V-41L0-70L39-41V-3Z" fill="#FFF"/>
-                          <path d="M-38-9H38M-38-15H38M-38-21H38M-38-27H38M-38-33H38M-34-39H34M-25-45H25M-18-51H18" stroke="#E5F0F9"/>
-                          <path d="M-39-35L0-62L39-35V-43L0-71L-39-43Z" fill="#DDEAF7"/>
-                          <path d="M-46-39L0-74L46-39" stroke="url(#sqft-roof)" stroke-width="7" stroke-linejoin="round" fill="none"/>
-                          <circle cy="-51" r="6.5" fill="url(#sqft-glass)" stroke="#24486E" stroke-width="2.5"/>
-                          <path d="M0-57V-45M-6-51H6" stroke="#FFF" stroke-width="1.3"/>
-                          <use href="#sqft-window" x="-25" y="-21"/>
-                          <use href="#sqft-window" x="25" y="-21"/>
-                          <path d="M-11-4V-36H11V-4" fill="#123B65"/>
-                          <path d="M-8-4V-33H8V-4" fill="#D99351"/>
-                          <path d="M-5-30H5V-19H-5Z" fill="#FFECBB"/>
-                          <circle cx="5" cy="-14" r="1.5" fill="#613A28"/>
-                          <path d="M-14-2H14M-12-5H12" stroke="#7699B9" stroke-width="3"/>
-                          <path d="M-13-3.5H13" stroke="#E5F0F9"/>
-                          <use href="#sqft-hedge" x="-38" y="1"/>
-                          <use href="#sqft-hedge" x="38" y="1"/>
+                          <svg id="sqft-frame" x="-170" y="-112" width="340" height="224" overflow="hidden" viewBox="0 448 340 224">
+                            <image href="assets/images/house-scale.png" width="340" height="1344"/>
+                          </svg>
                         </g>
                       </g>
                     </svg>

@@ -252,10 +252,7 @@
 
     // Square Footage
     house: document.getElementById('sqft-house'),
-    westWing: document.getElementById('sqft-west'),
-    eastWing: document.getElementById('sqft-east'),
-    upstairs: document.getElementById('sqft-upstairs'),
-    bays: document.getElementById('sqft-bays'),
+    houseFrame: document.getElementById('sqft-frame'),
     sliderSqft: document.getElementById('slider-sqft'),
     inputSqft: document.getElementById('input-sqft'),
 
@@ -871,17 +868,14 @@
     updateWizardUI();
   }
 
-  // A relative size cue only. Keep the animation independent of pricing and room counts.
+  // The six renderings share a single sprite. Only the illustration uses these breakpoints.
   function renderHouse(sqft) {
     if (!els.house || els.house.dataset.sqft === String(sqft)) return;
-    const fraction = (sqft - 400) / (6000 - 400);
-    const extension = 80 * Math.sqrt(fraction);
-    els.house.setAttribute('transform', `scale(${0.73 + 0.27 * fraction})`);
-    els.westWing.setAttribute('transform', `translate(${-extension} 0)`);
-    els.eastWing.setAttribute('transform', `translate(${extension} 0)`);
-    els.upstairs.setAttribute('transform', sqft >= 3000 ? 'scale(1)' : 'scale(0)');
-    els.house.classList.toggle('sqft-compact', sqft < 1300);
-    els.bays.setAttribute('opacity', sqft >= 4200 ? '1' : '0');
+    const frame = [900, 1500, 2500, 3750, 5250].filter(start => sqft >= start).length;
+    const { min, max } = els.sliderSqft;
+    const progress = (Math.sqrt(sqft) - Math.sqrt(min)) / (Math.sqrt(max) - Math.sqrt(min));
+    els.houseFrame.setAttribute('viewBox', `0 ${frame * 224} 340 224`);
+    els.house.setAttribute('transform', `scale(${0.55 + 0.45 * progress})`);
     els.house.dataset.sqft = sqft;
   }
 
