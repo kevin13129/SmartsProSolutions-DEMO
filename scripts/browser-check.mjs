@@ -421,6 +421,7 @@ try {
   await evaluate('document.getElementById("mobile-nav-toggle").click()');
   await evaluate('new Promise(resolve => setTimeout(resolve, 420))');
   assert.equal(await evaluate('document.getElementById("mobile-drawer-overlay").classList.contains("is-open")'), true);
+  assert.match(await evaluate('document.querySelector("#mobile-drawer .drawer-hours-row").textContent'), /Mon\s*–\s*Sat\s*·\s*7:00 AM\s*–\s*4:30 PM/);
   assert.match(await evaluate('getComputedStyle(document.getElementById("mobile-drawer")).backdropFilter || getComputedStyle(document.getElementById("mobile-drawer")).webkitBackdropFilter'), /blur\(/i);
   assert.equal(await evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
   await evaluate('document.getElementById("mobile-drawer-close").click()');
