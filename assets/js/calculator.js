@@ -251,6 +251,8 @@
     btnLivingPlus: document.getElementById('btn-living-plus'),
 
     // Square Footage
+    house: document.getElementById('sqft-house'),
+    houseFrame: document.getElementById('sqft-frame'),
     sliderSqft: document.getElementById('slider-sqft'),
     inputSqft: document.getElementById('input-sqft'),
 
@@ -866,6 +868,17 @@
     updateWizardUI();
   }
 
+  // The six renderings share a single sprite. Only the illustration uses these breakpoints.
+  function renderHouse(sqft) {
+    if (!els.house || els.house.dataset.sqft === String(sqft)) return;
+    const frame = [900, 1500, 2500, 3750, 5250].filter(start => sqft >= start).length;
+    const { min, max } = els.sliderSqft;
+    const progress = (Math.sqrt(sqft) - Math.sqrt(min)) / (Math.sqrt(max) - Math.sqrt(min));
+    els.houseFrame.setAttribute('viewBox', `0 ${frame * 224} 340 224`);
+    els.house.setAttribute('transform', `scale(${0.55 + 0.45 * progress})`);
+    els.house.dataset.sqft = sqft;
+  }
+
   /**
    * Update DOM UI to reflect current state and calculations
    */
@@ -921,6 +934,8 @@
     if (els.inputSqft && document.activeElement !== els.inputSqft) {
       els.inputSqft.value = state.sqft;
     }
+
+    renderHouse(state.sqft);
 
     // 3. Update Step 3 Additional Information Checkboxes & Sq-Ft-Scaled Pet Detailing Rate
     if (els.addinfoPetsFeeLabel) {

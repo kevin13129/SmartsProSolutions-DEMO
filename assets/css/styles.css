@@ -2655,6 +2655,33 @@ button, input, select, textarea {
   color: var(--text-muted);
 }
 
+.sqft-scene {
+  display: block;
+  width: min(100%, 27rem);
+  height: auto;
+  margin: -0.5rem auto 0.25rem;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #sqft-house {
+    transition: transform 140ms ease-out;
+  }
+}
+
+.sqft-display-input-wrap:focus-within,
+.calc-range-slider:focus-visible {
+  outline: 2px solid var(--blue-primary);
+  outline-offset: 3px;
+}
+
+/* Keep the scale endpoints legible in the narrowest wizard cards. */
+@media (max-width: 375px) {
+  .slider-labels-row span:not(:first-child):not(:last-child) {
+    display: none;
+  }
+}
+
 /* Custom Range Slider */
 .slider-container {
   position: relative;
