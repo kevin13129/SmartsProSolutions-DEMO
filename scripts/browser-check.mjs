@@ -296,6 +296,43 @@ try {
     await evaluate(`(() => { const field = document.getElementById('input-sqft'); field.value = ${JSON.stringify(input)}; field.dispatchEvent(new Event('input')); })()`);
     assert.equal(await evaluate('window.SmartsProCurrentQuote.state.sqft'), expected);
   }
+
+  // Verify 6,000+ sq ft two-stage accuracy confirmation & owner special request flow
+  await evaluate(`(() => {
+    const field = document.getElementById('input-sqft');
+    field.value = '7500';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(new Event('blur'));
+  })()`);
+  assert.equal(await evaluate('window.SmartsProCurrentQuote.state.sqft'), 6000);
+  assert.equal(await evaluate('document.getElementById("input-sqft").value'), '7500');
+  assert.equal(await evaluate('document.getElementById("sqft-oversize-panel").classList.contains("is-hidden")'), false);
+  assert.equal(await evaluate('document.getElementById("sqft-oversize-confirm").classList.contains("is-hidden")'), false);
+  assert.equal(await evaluate('document.getElementById("sqft-oversize-special").classList.contains("is-hidden")'), true);
+  assert.match(await evaluate('document.getElementById("sqft-oversize-confirm-title").textContent'), /7,500 sq ft/);
+  assert.equal(await evaluate('window.SmartsProCalculator.validateAllStepsBeforeBooking()'), false);
+
+  await evaluate('document.getElementById("btn-sqft-confirm-accurate").click()');
+  assert.equal(await evaluate('document.getElementById("sqft-oversize-confirm").classList.contains("is-hidden")'), true);
+  assert.equal(await evaluate('document.getElementById("sqft-oversize-special").classList.contains("is-hidden")'), false);
+  assert.match(await evaluate('document.getElementById("sqft-oversize-special-copy").textContent'), /6,000\+ sq ft/i);
+  assert.equal(await evaluate('document.getElementById("btn-sqft-call-owner").getAttribute("href")'), 'tel:3185644360');
+  assert.match(await evaluate('document.getElementById("btn-sqft-email-owner").getAttribute("href")'), /^mailto:smartsprosolutions@gmail\.com\?/);
+  assert.match(await evaluate('document.getElementById("quote-total-amount").textContent'), /Special Request Required/);
+  assert.equal(await evaluate('window.SmartsProCalculator.validateAllStepsBeforeBooking()'), false);
+
+  // Reset back to standard <= 6,000 sq ft flow and restore 1,800 sq ft for checkout modal test
+  await evaluate('document.getElementById("btn-sqft-back-standard").click()');
+  assert.equal(await evaluate('document.getElementById("sqft-oversize-panel").classList.contains("is-hidden")'), true);
+  assert.equal(await evaluate('window.SmartsProCurrentQuote.state.sqft'), 6000);
+  await evaluate(`(() => {
+    const field = document.getElementById('input-sqft');
+    field.value = '1800';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(new Event('blur'));
+  })()`);
+  assert.equal(await evaluate('window.SmartsProCurrentQuote.state.sqft'), 1800);
+
   await evaluate('document.getElementById("btn-book-quote-now").click()');
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.equal(await evaluate('document.getElementById("booking-modal-overlay").classList.contains("open")'), true);
