@@ -157,6 +157,8 @@
     halfBaths: 1,
     extraLivingRooms: 0,
     sqft: 1800,
+    overMaxSqftMode: 'none', // 'none' | 'prompt' | 'confirmed'
+    overMaxSqftValue: 0,
     serviceType: 'standard', // 'standard' | 'deep' | 'moveinout' | 'airbnb'
     additionalInfo: {
       hasPets: '', // 'yes' | 'no'
@@ -251,8 +253,23 @@
     btnLivingPlus: document.getElementById('btn-living-plus'),
 
     // Square Footage
+    house: document.getElementById('sqft-house'),
+    houseFrame: document.getElementById('sqft-frame'),
     sliderSqft: document.getElementById('slider-sqft'),
     inputSqft: document.getElementById('input-sqft'),
+    sqftOverMaxTriggerRow: document.getElementById('sqft-over-max-trigger-row'),
+    btnSqftOverMax: document.getElementById('btn-sqft-over-max'),
+    sqftOversizePanel: document.getElementById('sqft-oversize-panel'),
+    sqftOversizeConfirm: document.getElementById('sqft-oversize-confirm'),
+    sqftOversizeConfirmTitle: document.getElementById('sqft-oversize-confirm-title'),
+    sqftOversizeConfirmCopy: document.getElementById('sqft-oversize-confirm-copy'),
+    btnSqftConfirmAccurate: document.getElementById('btn-sqft-confirm-accurate'),
+    btnSqftResetMax: document.getElementById('btn-sqft-reset-max'),
+    sqftOversizeSpecial: document.getElementById('sqft-oversize-special'),
+    sqftOversizeSpecialTitle: document.getElementById('sqft-oversize-special-title'),
+    sqftOversizeSpecialCopy: document.getElementById('sqft-oversize-special-copy'),
+    btnSqftEmailOwner: document.getElementById('btn-sqft-email-owner'),
+    btnSqftBackStandard: document.getElementById('btn-sqft-back-standard'),
 
     // Step 3: Additional Information Question Groups & Options
     addinfoGroupPets: document.getElementById('addinfo-group-pets'),
@@ -405,6 +422,15 @@
     }
 
     if (stepId === 2) {
+      if (state.overMaxSqftMode !== 'none') {
+        const oversizeMessage =
+          state.overMaxSqftMode === 'confirmed'
+            ? 'Homes of 6,000+ sq ft require a special request directly with the owner. Call (318) 564-4360 or send an email special request below.'
+            : 'Please confirm whether your square footage above 6,000 sq ft is accurate, or adjust to 6,000 sq ft or less.';
+        showValidationError(oversizeMessage, [els.sqftOversizePanel]);
+        return false;
+      }
+
       if (state.serviceCategory === 'moveinout') {
         if (!state.propertyType) {
           showValidationError(
@@ -866,6 +892,17 @@
     updateWizardUI();
   }
 
+  // The six renderings share a single sprite. Only the illustration uses these breakpoints.
+  function renderHouse(sqft) {
+    if (!els.house || els.house.dataset.sqft === String(sqft)) return;
+    const frame = [900, 1500, 2500, 3750, 5250].filter(start => sqft >= start).length;
+    const { min, max } = els.sliderSqft;
+    const progress = (Math.sqrt(sqft) - Math.sqrt(min)) / (Math.sqrt(max) - Math.sqrt(min));
+    els.houseFrame.setAttribute('viewBox', `0 ${frame * 224} 340 224`);
+    els.house.setAttribute('transform', `scale(${0.55 + 0.45 * progress})`);
+    els.house.dataset.sqft = sqft;
+  }
+
   /**
    * Update DOM UI to reflect current state and calculations
    */
@@ -919,7 +956,100 @@
       els.sliderSqft.value = state.sqft;
     }
     if (els.inputSqft && document.activeElement !== els.inputSqft) {
-      els.inputSqft.value = state.sqft;
+      els.inputSqft.value =
+        state.overMaxSqftMode !== 'none' && state.overMaxSqftValue > 6000
+          ? state.overMaxSqftValue
+          : state.sqft;
+    }
+
+    renderHouse(state.sqft);
+
+    const isOverMaxActive = !isCommercial && state.overMaxSqftMode !== 'none';
+    const overMaxSizeLabel =
+      state.overMaxSqftValue > 6000
+        ? `${state.overMaxSqftValue.toLocaleString()} sq ft`
+        : 'over 6,000 sq ft';
+    if (els.sqftOverMaxTriggerRow) {
+      els.sqftOverMaxTriggerRow.classList.toggle('is-hidden', isOverMaxActive);
+    }
+    if (els.sqftOversizePanel) {
+      els.sqftOversizePanel.classList.toggle('is-hidden', !isOverMaxActive);
+      els.sqftOversizePanel.classList.toggle(
+        'is-confirmed',
+        isOverMaxActive && state.overMaxSqftMode === 'confirmed'
+      );
+    }
+    if (els.sqftOversizeConfirm) {
+      els.sqftOversizeConfirm.classList.toggle(
+        'is-hidden',
+        !isOverMaxActive || state.overMaxSqftMode !== 'prompt'
+      );
+    }
+    if (els.sqftOversizeSpecial) {
+      els.sqftOversizeSpecial.classList.toggle(
+        'is-hidden',
+        !isOverMaxActive || state.overMaxSqftMode !== 'confirmed'
+      );
+    }
+    if (isOverMaxActive) {
+      if (els.sqftOversizeConfirmTitle) {
+        els.sqftOversizeConfirmTitle.textContent =
+          state.overMaxSqftValue > 6000
+            ? `Is ${overMaxSizeLabel} accurate for your home?`
+            : 'Is your home larger than 6,000 sq ft?';
+      }
+      if (els.sqftOversizeConfirmCopy) {
+        els.sqftOversizeConfirmCopy.textContent =
+          state.overMaxSqftValue > 6000
+            ? `Our standard online estimate covers homes up to 6,000 sq ft. Please confirm that ${overMaxSizeLabel} is accurate before requesting a special quote from the owner.`
+            : 'Our standard online estimate covers homes up to 6,000 sq ft. Please confirm your home exceeds 6,000 sq ft (or type the exact square footage above) to request a special quote from the owner.';
+      }
+      if (els.sqftOversizeSpecialTitle) {
+        els.sqftOversizeSpecialTitle.textContent =
+          state.overMaxSqftValue > 6000
+            ? `Owner Special Request Required (${overMaxSizeLabel})`
+            : 'Owner Special Request Required (6,000+ sq ft)';
+      }
+      if (els.sqftOversizeSpecialCopy) {
+        els.sqftOversizeSpecialCopy.textContent =
+          state.overMaxSqftValue > 6000
+            ? `Homes of 6,000+ sq ft magnitude (${overMaxSizeLabel}) require custom crew planning and pricing directly from the owner. Please call (318) 564-4360 or send a special request below.`
+            : 'Homes of 6,000+ sq ft magnitude require custom crew planning and pricing directly from the owner. Please call (318) 564-4360 or send a special request below.';
+      }
+      if (els.btnSqftEmailOwner) {
+        const serviceLabelMap = {
+          standard: 'Residential Standard Clean',
+          deep: 'Residential Deep Clean',
+          moveinout: 'Move-In / Move-Out Clean',
+          airbnb: 'Airbnb / STR Turnover'
+        };
+        const chosenService = serviceLabelMap[state.serviceType] || 'Residential Cleaning';
+        const subjectSize =
+          state.overMaxSqftValue > 6000
+            ? `${state.overMaxSqftValue.toLocaleString()} sq ft`
+            : '6,000+ sq ft';
+        const mailSubject = `Special Request: ${subjectSize} Home Cleaning Quote`;
+        const bodyLines = [
+          'Hello Smarts Pro Solutions,',
+          '',
+          'I am requesting a custom owner quote for a home larger than 6,000 sq ft:',
+          `- Service: ${chosenService}`,
+          state.serviceCategory === 'moveinout' && state.propertyType
+            ? `- Property Type: ${state.propertyType}`
+            : null,
+          `- Confirmed Size: ${subjectSize}`,
+          `- Bedrooms: ${state.bedrooms}`,
+          `- Bathrooms: ${state.fullBaths} Full, ${state.halfBaths} Half`,
+          state.extraLivingRooms > 0
+            ? `- Extra Living Rooms: ${state.extraLivingRooms}`
+            : null,
+          '',
+          'Please contact me to discuss crew sizing, pricing, and availability.'
+        ].filter(Boolean);
+        els.btnSqftEmailOwner.href = `mailto:smartsprosolutions@gmail.com?subject=${encodeURIComponent(
+          mailSubject
+        )}&body=${encodeURIComponent(bodyLines.join('\n'))}`;
+      }
     }
 
     // 3. Update Step 3 Additional Information Checkboxes & Sq-Ft-Scaled Pet Detailing Rate
@@ -1028,33 +1158,61 @@
     }
 
     // 6. Update Summary Card Outputs
+    const isCustomPriceDisplay = isCommercial || isOverMaxActive;
     if (els.quoteSummaryCard) {
-      els.quoteSummaryCard.classList.toggle('is-commercial-quote', isCommercial);
+      els.quoteSummaryCard.classList.toggle('is-commercial-quote', isCustomPriceDisplay);
     }
     if (els.quoteHeaderTitle) {
-      els.quoteHeaderTitle.textContent = isCommercial ? 'Your Walkthrough' : 'Your Estimate';
+      if (isCommercial) {
+        els.quoteHeaderTitle.textContent = 'Your Walkthrough';
+      } else if (isOverMaxActive) {
+        els.quoteHeaderTitle.textContent = 'Special Request';
+      } else {
+        els.quoteHeaderTitle.textContent = 'Your Estimate';
+      }
     }
     if (els.quoteLivePill) {
-      els.quoteLivePill.textContent = isCommercial ? 'On-Site Quote' : 'Live Quote';
+      if (isCommercial) {
+        els.quoteLivePill.textContent = 'On-Site Quote';
+      } else if (isOverMaxActive) {
+        els.quoteLivePill.textContent = 'Owner Quote';
+      } else {
+        els.quoteLivePill.textContent = 'Live Quote';
+      }
     }
     if (els.quotePolicyCallout) {
       els.quotePolicyCallout.textContent = isCommercial
         ? 'Policy: Custom quote settled at walkthrough. All time blocks are flexible workload windows. 50% deposit in person; 10% fee on bounced checks.'
-        : 'Policy: 50% deposit in person (no online payment). All time blocks are flexible workload windows—crews finishing early may leave early. 10% fee on bounced checks.';
+        : isOverMaxActive
+          ? 'Policy: Homes over 6,000 sq ft require a special quote directly from the owner. Call (318) 564-4360 to arrange crew sizing and scheduling.'
+          : 'Policy: 50% deposit in person (no online payment). All time blocks are flexible workload windows—crews finishing early may leave early. 10% fee on bounced checks.';
     }
     if (els.quotePriceLabel) {
-      els.quotePriceLabel.textContent = isCommercial ? 'Walkthrough Pricing' : 'Estimated Total';
+      if (isCommercial) {
+        els.quotePriceLabel.textContent = 'Walkthrough Pricing';
+      } else if (isOverMaxActive) {
+        els.quotePriceLabel.textContent = '6,000+ sq ft Home';
+      } else {
+        els.quotePriceLabel.textContent = 'Estimated Total';
+      }
     }
     if (els.quotePriceCurrency) {
-      els.quotePriceCurrency.classList.toggle('is-hidden', isCommercial);
+      els.quotePriceCurrency.classList.toggle('is-hidden', isCustomPriceDisplay);
     }
     if (els.quoteTotalAmount) {
-      els.quoteTotalAmount.textContent = isCommercial
-        ? 'Custom Quote at Walkthrough'
-        : calc.grandTotal.toFixed(2);
+      if (isCommercial) {
+        els.quoteTotalAmount.textContent = 'Custom Quote at Walkthrough';
+      } else if (isOverMaxActive) {
+        els.quoteTotalAmount.textContent =
+          state.overMaxSqftMode === 'confirmed'
+            ? 'Special Request Required'
+            : 'Confirm Home Size';
+      } else {
+        els.quoteTotalAmount.textContent = calc.grandTotal.toFixed(2);
+      }
       const priceParent = els.quoteTotalAmount.closest('.quote-price-amount');
       if (priceParent) {
-        priceParent.classList.toggle('is-custom-walkthrough-quote', isCommercial);
+        priceParent.classList.toggle('is-custom-walkthrough-quote', isCustomPriceDisplay);
         priceParent.classList.remove('price-pulse');
         void priceParent.offsetWidth;
         priceParent.classList.add('price-pulse');
@@ -1096,9 +1254,16 @@
       overnight: 'Overnight (Tentative)'
     };
     if (els.quoteBillingFreq) {
-      els.quoteBillingFreq.textContent = isCommercial
-        ? `Preferred Schedule: ${freqShortNames[state.frequency] || 'Weekly'}`
-        : freqLabels[state.frequency] || 'Weekly · Base Rate ($0 extra)';
+      if (isCommercial) {
+        els.quoteBillingFreq.textContent = `Preferred Schedule: ${freqShortNames[state.frequency] || 'Weekly'}`;
+      } else if (isOverMaxActive) {
+        els.quoteBillingFreq.textContent =
+          state.overMaxSqftMode === 'confirmed'
+            ? 'Call (318) 564-4360 · Owner Special Quote'
+            : 'Standard online estimates cap at 6,000 sq ft';
+      } else {
+        els.quoteBillingFreq.textContent = freqLabels[state.frequency] || 'Weekly · Base Rate ($0 extra)';
+      }
     }
 
     if (els.summaryFrequencyVal) {
@@ -1113,6 +1278,8 @@
           state.frequency === 'overnight'
             ? 'Tentative Slot · Owner Quotes On-Site'
             : 'Owner Quotes On-Site · 50% Deposit In Person';
+      } else if (isOverMaxActive) {
+        els.quoteMinimumNoteText.textContent = '6,000+ sq ft Homes Quoted Directly by Owner';
       } else {
         els.quoteMinimumNoteText.textContent = 'No Online Payment · 50% Deposit In Person';
       }
@@ -1135,7 +1302,9 @@
     if (els.summaryServiceRate) {
       els.summaryServiceRate.textContent = isCommercial
         ? 'Custom Quote at Walkthrough'
-        : `$${calc.basePrice.toFixed(2)}`;
+        : isOverMaxActive
+          ? 'Owner Special Quote'
+          : `$${calc.basePrice.toFixed(2)}`;
       const serviceRow = els.summaryServiceRate.closest('.breakdown-row');
       if (serviceRow) {
         serviceRow.classList.add('breakdown-row-service');
@@ -1166,7 +1335,14 @@
           state.extraLivingRooms > 0
             ? `, ${state.extraLivingRooms} Extra Living`
             : '';
-        els.summaryBaseRate.textContent = `${state.bedrooms} Bed, ${bathText}${livingText} • ${state.sqft.toLocaleString()} sq ft`;
+        const sqftText = isOverMaxActive
+          ? `${
+              state.overMaxSqftValue > 6000
+                ? `${state.overMaxSqftValue.toLocaleString()} sq ft`
+                : '6,000+ sq ft'
+            } (Special Request)`
+          : `${state.sqft.toLocaleString()} sq ft`;
+        els.summaryBaseRate.textContent = `${state.bedrooms} Bed, ${bathText}${livingText} • ${sqftText}`;
       }
     }
 
@@ -1201,7 +1377,9 @@
     if (els.summaryDispatchVal) {
       els.summaryDispatchVal.textContent = isCommercial
         ? 'Walkthrough Slot + Email'
-        : 'Calendar Slot + Email';
+        : isOverMaxActive
+          ? 'Call Owner / Special Request'
+          : 'Calendar Slot + Email';
     }
 
     if (els.summaryOnlinePaymentVal) {
@@ -1211,7 +1389,9 @@
     if (els.btnBookQuoteLabel) {
       els.btnBookQuoteLabel.textContent = isCommercial
         ? 'Pick Walkthrough & Send Bid'
-        : 'Pick Time & Send Estimate';
+        : isOverMaxActive
+          ? 'Call Owner · (318) 564-4360'
+          : 'Pick Time & Send Estimate';
     }
 
     updateWizardUI();
@@ -1241,6 +1421,10 @@
     state.step1Fulfilled = true;
     state.step2AirbnbConfirmed = false;
     state.step5Visited = false;
+    if (category === 'commercial') {
+      state.overMaxSqftMode = 'none';
+      state.overMaxSqftValue = 0;
+    }
     clearValidationErrors();
 
     if (category !== 'commercial' && state.frequency === 'overnight') {
@@ -1406,11 +1590,13 @@
       });
     }
 
-    // Sqft Slider
+    // Sqft Slider (standard online max = 6,000 sq ft)
     if (els.sliderSqft) {
       els.sliderSqft.addEventListener('input', (e) => {
         const val = parseInt(e.target.value, 10) || 1800;
         state.sqft = Math.min(6000, Math.max(400, val));
+        state.overMaxSqftMode = 'none';
+        state.overMaxSqftValue = 0;
         state.step2ResidentialFulfilled = true;
         state.step2AirbnbConfirmed = true;
         clearValidationErrors();
@@ -1419,12 +1605,23 @@
       });
     }
 
-    // Sqft Number Input
+    // Sqft Number Input (allows > 6,000 entry to trigger owner-confirmation flow)
     if (els.inputSqft) {
       els.inputSqft.addEventListener('input', (e) => {
-        let val = parseInt(e.target.value, 10);
-        if (isNaN(val)) val = 400;
-        state.sqft = Math.min(6000, Math.max(400, val));
+        const rawVal = parseInt(e.target.value, 10);
+        if (!Number.isNaN(rawVal) && rawVal > 6000) {
+          const clampedEntered = Math.min(99999, rawVal);
+          state.sqft = 6000;
+          if (state.overMaxSqftValue !== clampedEntered || state.overMaxSqftMode === 'none') {
+            state.overMaxSqftMode = 'prompt';
+          }
+          state.overMaxSqftValue = clampedEntered;
+        } else {
+          const val = Number.isNaN(rawVal) ? 400 : rawVal;
+          state.sqft = Math.min(6000, Math.max(400, val));
+          state.overMaxSqftMode = 'none';
+          state.overMaxSqftValue = 0;
+        }
         state.step2ResidentialFulfilled = true;
         state.step2AirbnbConfirmed = true;
         clearValidationErrors();
@@ -1433,14 +1630,72 @@
       });
 
       els.inputSqft.addEventListener('blur', (e) => {
-        let val = parseInt(e.target.value, 10);
-        if (isNaN(val) || val < 400) val = 400;
-        if (val > 6000) val = 6000;
-        state.sqft = val;
-        e.target.value = val;
-        if (els.sliderSqft) els.sliderSqft.value = val;
+        const rawVal = parseInt(e.target.value, 10);
+        if (!Number.isNaN(rawVal) && rawVal > 6000) {
+          const clampedEntered = Math.min(99999, rawVal);
+          state.sqft = 6000;
+          state.overMaxSqftValue = clampedEntered;
+          if (state.overMaxSqftMode === 'none') {
+            state.overMaxSqftMode = 'prompt';
+          }
+          e.target.value = String(clampedEntered);
+          if (els.sliderSqft) els.sliderSqft.value = 6000;
+        } else {
+          const val = Number.isNaN(rawVal) || rawVal < 400 ? 400 : Math.min(6000, rawVal);
+          state.sqft = val;
+          state.overMaxSqftMode = 'none';
+          state.overMaxSqftValue = 0;
+          e.target.value = String(val);
+          if (els.sliderSqft) els.sliderSqft.value = val;
+        }
         updateUI();
       });
+    }
+
+    function resetOversizeSqftToStandard() {
+      state.sqft = 6000;
+      state.overMaxSqftMode = 'none';
+      state.overMaxSqftValue = 0;
+      if (els.sliderSqft) els.sliderSqft.value = 6000;
+      if (els.inputSqft) {
+        els.inputSqft.value = '6000';
+        els.inputSqft.focus();
+        if (typeof els.inputSqft.select === 'function') {
+          els.inputSqft.select();
+        }
+      }
+      clearValidationErrors();
+      updateUI();
+    }
+
+    if (els.btnSqftOverMax) {
+      els.btnSqftOverMax.addEventListener('click', () => {
+        state.sqft = 6000;
+        state.overMaxSqftMode = 'prompt';
+        state.overMaxSqftValue = 0;
+        state.step2ResidentialFulfilled = true;
+        state.step2AirbnbConfirmed = true;
+        if (els.sliderSqft) els.sliderSqft.value = 6000;
+        if (els.inputSqft) els.inputSqft.value = '6000';
+        clearValidationErrors();
+        updateUI();
+      });
+    }
+
+    if (els.btnSqftConfirmAccurate) {
+      els.btnSqftConfirmAccurate.addEventListener('click', () => {
+        state.overMaxSqftMode = 'confirmed';
+        clearValidationErrors();
+        updateUI();
+      });
+    }
+
+    if (els.btnSqftResetMax) {
+      els.btnSqftResetMax.addEventListener('click', resetOversizeSqftToStandard);
+    }
+
+    if (els.btnSqftBackStandard) {
+      els.btnSqftBackStandard.addEventListener('click', resetOversizeSqftToStandard);
     }
 
     // Step 3: Additional Information Checkbox Options
@@ -1614,6 +1869,8 @@
         state.halfBaths = 1;
         state.extraLivingRooms = 0;
         state.sqft = 1800;
+        state.overMaxSqftMode = 'none';
+        state.overMaxSqftValue = 0;
         state.serviceType = 'standard';
         state.additionalInfo = {
           hasPets: '',
@@ -1734,6 +1991,8 @@
       const sq = parseInt(patch.sqft, 10);
       if (!Number.isNaN(sq)) {
         state.sqft = Math.min(6000, Math.max(400, sq));
+        state.overMaxSqftMode = 'none';
+        state.overMaxSqftValue = 0;
         state.step2ResidentialFulfilled = true;
         if (els.sliderSqft) els.sliderSqft.value = state.sqft;
         if (els.inputSqft) els.inputSqft.value = state.sqft;
@@ -1807,6 +2066,13 @@
     const sequence = getActiveStepSequence();
 
     if (sequence.includes(2)) {
+      if (state.overMaxSqftMode !== 'none') {
+        state.wizardStep = 2;
+        updateWizardUI();
+        validateStepFulfillment(2);
+        scrollWizardIntoView();
+        return false;
+      }
       if (state.serviceCategory === 'moveinout' && !state.propertyType) {
         state.wizardStep = 2;
         updateWizardUI();

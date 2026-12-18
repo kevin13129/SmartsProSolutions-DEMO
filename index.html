@@ -228,7 +228,7 @@
           </div>
 
           <div class="drawer-hours-row">
-            <span>Mon – Sat · 7:00 AM – 7:00 PM</span>
+            <span>Mon – Sat · 7:00 AM – 4:30 PM</span>
             <span>·</span>
             <span>Caddo &amp; Bossier Parishes</span>
           </div>
@@ -760,10 +760,37 @@
                         <span>Approx. Square Footage</span>
                       </div>
                       <div class="sqft-display-input-wrap">
-                        <input type="number" id="input-sqft" class="sqft-number-input" value="1800" min="400" max="6000" step="50" aria-label="Square footage number">
+                        <input type="number" id="input-sqft" class="sqft-number-input" value="1800" min="400" max="99999" step="50" aria-label="Square footage number">
                         <span class="sqft-unit">sq ft</span>
                       </div>
                     </div>
+
+                    <!-- Architectural scale guide. The two native inputs convey the exact selection. -->
+                    <svg class="sqft-scene" viewBox="0 0 420 228" aria-hidden="true" focusable="false">
+                      <defs>
+                        <pattern id="sqft-grid" width="24" height="24" patternUnits="userSpaceOnUse"
+                                 patternTransform="matrix(1 .295 -.73 .545 210 147)">
+                          <path d="M0 24V0H24" fill="none" stroke="#5796c7" stroke-width="1.4"/>
+                          <circle r="1.75" fill="#2279b9"/>
+                        </pattern>
+                        <radialGradient id="sqft-fade">
+                          <stop stop-color="white" stop-opacity=".7"/>
+                          <stop offset=".68" stop-color="white" stop-opacity=".32"/>
+                          <stop offset="1" stop-color="white" stop-opacity="0"/>
+                        </radialGradient>
+                        <mask id="sqft-plane">
+                          <ellipse cx="210" cy="142" rx="213" ry="86" fill="url(#sqft-fade)"/>
+                        </mask>
+                      </defs>
+                      <rect width="420" height="228" fill="url(#sqft-grid)" mask="url(#sqft-plane)"/>
+                      <g transform="translate(210 114)">
+                        <g id="sqft-house">
+                          <svg id="sqft-frame" x="-170" y="-112" width="340" height="224" overflow="hidden" viewBox="0 448 340 224">
+                            <image href="assets/images/house-scale.png" width="340" height="1344"/>
+                          </svg>
+                        </g>
+                      </g>
+                    </svg>
 
                     <div class="slider-container">
                       <input type="range" id="slider-sqft" class="calc-range-slider" min="400" max="6000" step="50" value="1800" aria-label="Square footage slider">
@@ -772,7 +799,42 @@
                       <span>400 sq ft</span>
                       <span>2,000 sq ft</span>
                       <span>4,000 sq ft</span>
-                      <span>6,000+ sq ft</span>
+                      <span>6,000 sq ft max</span>
+                    </div>
+
+                    <div class="sqft-over-max-trigger-row" id="sqft-over-max-trigger-row">
+                      <button type="button" class="sqft-over-max-trigger-btn" id="btn-sqft-over-max">
+                        Home larger than 6,000 sq ft? Request an owner quote
+                      </button>
+                    </div>
+
+                    <div class="sqft-oversize-panel is-hidden" id="sqft-oversize-panel" role="region" aria-live="polite" aria-label="Homes over 6,000 square feet confirmation">
+                      <div class="sqft-oversize-stage" id="sqft-oversize-confirm">
+                        <p class="sqft-oversize-kicker">Confirm House Size</p>
+                        <h4 class="sqft-oversize-title" id="sqft-oversize-confirm-title">Is this square footage accurate?</h4>
+                        <p class="sqft-oversize-copy" id="sqft-oversize-confirm-copy">
+                          Standard online estimates cap at 6,000 sq ft. Please confirm whether your entered home size is accurate before requesting a special quote from the owner.
+                        </p>
+                        <div class="sqft-oversize-actions">
+                          <button type="button" class="btn btn-primary sqft-oversize-btn" id="btn-sqft-confirm-accurate">Yes, Size Is Accurate</button>
+                          <button type="button" class="btn btn-outline sqft-oversize-btn" id="btn-sqft-reset-max">No, Adjust to 6,000 sq ft or Less</button>
+                        </div>
+                      </div>
+
+                      <div class="sqft-oversize-stage is-hidden" id="sqft-oversize-special">
+                        <p class="sqft-oversize-kicker is-owner">Owner Special Request Required</p>
+                        <h4 class="sqft-oversize-title" id="sqft-oversize-special-title">Custom Quote Needed for 6,000+ sq ft Homes</h4>
+                        <p class="sqft-oversize-copy" id="sqft-oversize-special-copy">
+                          Homes of 6,000+ sq ft magnitude require custom crew planning and pricing directly from the owner. Please call or send a special request to coordinate your service.
+                        </p>
+                        <div class="sqft-oversize-actions">
+                          <a href="tel:3185644360" class="btn btn-primary sqft-oversize-btn" id="btn-sqft-call-owner">Call Owner: (318) 564-4360</a>
+                          <a href="mailto:smartsprosolutions@gmail.com" class="btn btn-outline sqft-oversize-btn" id="btn-sqft-email-owner">Email Special Request</a>
+                        </div>
+                        <div class="sqft-oversize-footer">
+                          <button type="button" class="sqft-oversize-link-btn" id="btn-sqft-back-standard">Change square footage to 6,000 sq ft or less</button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
